@@ -1,0 +1,158 @@
+---
+title: "Build Battery Guardian from source into a macOS app"
+description: "Use PyInstaller and build_release.sh to produce a self-contained macOS .app bundle and a styled DMG installer from the Battery Guardian source tree."
+---
+
+The `build_release.sh` script produces a fully self-contained `Battery Guardian.app` bundle and packages it as a styled DMG installer. The resulting DMG does not require Python at runtime — all dependencies are embedded by PyInstaller.
+
+## Requirements
+
+- macOS (the build script uses `hdiutil`, `osascript`, and `codesign`, which are macOS-only)
+- Python 3.9+ with `pyinstaller` installed
+- The Battery Guardian source tree cloned locally
+
+Install PyInstaller before running the build:
+
+```bash
+pip3 install pyinstaller
+```
+
+## Build
+
+<Steps>
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/Dannyjay-hub/Battery-Guardian-for-Mac.git
+    cd Battery-Guardian-for-Mac
+    ```
+  </Step>
+
+  <Step title="Install build dependencies">
+    ```bash
+    pip3 install pyinstaller
+    ```
+
+    You do not need `pywebview` installed at build time — PyInstaller bundles it from your environment. If you want to verify the app runs before building, install it first:
+
+    ```bash
+    pip3 install pywebview pyinstaller
+    ```
+  </Step>
+
+  <Step title="Run the build script">
+    ```bash
+    bash build_release.sh
+    ```
+
+    The script runs five stages and prints progress for each. A successful build takes 1–3 minutes depending on hardware.
+  </Step>
+
+  <Step title="Locate the output">
+    The finished DMG is written to the repository root:
+
+    ```
+    BatteryGuardian_v1.3.2.dmg
+    ```
+
+    A ZIP archive is also produced as a fallback distribution format:
+
+    ```
+    BatteryGuardian_v1.3.2.zip
+    ```
+  </Step>
+</Steps>
+
+## What build_release.sh does
+
+The script runs five numbered stages:
+
+### Stage 1 — PyInstaller compilation
+
+```bash
+python3 -m PyInstaller --name "Battery Guardian" \
+            --windowed \
+            --noconfirm \
+            --clean \
+            --icon AppIcon.icns \
+            --add-data bg_template.html:. \
+            --add-data bg_guide.html:. \
+            battery_guardian_web.py
+```
+
+`--windowed` suppresses the terminal window on launch. `--add-data` bundles the HTML frontend and guide page into the app's resource directory so `bg_server.py` can serve them at runtime. The output is `dist/Battery Guardian.app`.
+
+### Stage 2 — Info.plist refinement
+
+The generated `Info.plist` is patched with:
+
+- `NSHighResolutionCapable` → `YES` (Retina display support)
+- `CFBundleShortVersionString` → `1.3.2`
+- `CFBundleIdentifier` → `com.dannyjay.batteryguardian`
+
+### Stage 3 — Ad-hoc code signing
+
+```bash
+codesign --force --deep --sign - "Battery Guardian.app"
+```
+
+The `-` identity signs with an ad-hoc signature. This satisfies macOS's requirement that all executable content is signed, but it is **not** a Developer ID signature and does not pass Gatekeeper notarization.
+
+### Stage 4 — ZIP archive
+
+The `.app` bundle is zipped to `BatteryGuardian_v1.3.2.zip` as a fallback for users who cannot mount DMGs or prefer direct download.
+
+### Stage 5 — Styled DMG installer
+
+The script creates a temporary read-write DMG, populates it with the `.app` bundle, a symlink to `/Applications`, and `ReadMeFirst.html`, then uses AppleScript to style the Finder window:
+
+- Icon view, no toolbar or statusbar
+- Window bounds: `{100, 100, 760, 500}`
+- Icon size: 120 px
+- Custom background image (`dmg_background.png`)
+- App icon at position `{180, 240}`, Applications symlink at `{480, 240}`
+
+The styled DMG is then converted from read-write (`UDRW`) to compressed read-only (`UDZO`) format.
+
+## First launch after install
+
+<Warning>
+  Battery Guardian is not notarized with Apple. macOS Gatekeeper will block the app on first launch if you double-click it.
+
+  To open it correctly:
+  1. Right-click (or Control-click) `Battery Guardian.app`
+  2. Select **Open** from the context menu
+  3. Click **Open** in the dialog that appears
+
+  If macOS displays "cannot be verified", click **Cancel** — do not move the app to Trash. Then right-click and select Open again.
+</Warning>
+
+You only need to do this once. After the first manual open, macOS remembers the exception and the app launches normally on subsequent runs.
+
+## Self-contained bundle
+
+The `.app` bundle produced by PyInstaller includes a complete Python runtime and all required packages. Users do not need Python installed to run the GUI.
+
+The `--auto` flag also works from the compiled binary. When running in frozen mode, the LaunchAgent calls the binary directly rather than invoking a Python script:
+
+```python
+if getattr(sys, 'frozen', False):
+    # Running as a compiled .app bundle
+    # LaunchAgent calls the binary directly with --auto
+    program_args_xml = (
+        f"        <string>{python_path}</string>\n"
+        f"        <string>--auto</string>"
+    )
+```
+
+This means scheduled headless scans work from the `.app` bundle without any separate Python installation.
+
+## Intermediate build artifacts
+
+The build script cleans previous outputs before each run:
+
+```bash
+rm -rf build/ dist/
+rm -f BatteryGuardian_v1.3.2.zip BatteryGuardian_v1.3.2.dmg tmp_rw.dmg
+```
+
+If the build fails at the PyInstaller stage, check that `AppIcon.icns`, `bg_template.html`, and `bg_guide.html` are all present in the repository root — the script references them by path and will exit with an error if any are missing.

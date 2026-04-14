@@ -1,0 +1,79 @@
+---
+title: "Check 1: Zero Entropy — detecting hardcoded Qmax values"
+description: "Detects hardcoded battery capacity values: all three cell Qmax readings being identical is a physical impossibility after 5+ charge cycles on genuine hardware."
+---
+
+The Zero Entropy check is Battery Guardian's foundational physics test. It asks a simple question: are all three cell Qmax values identical? On genuine hardware, the answer is always no — and if they are, the data was not measured, it was written by hand.
+
+This check contributes **40 points** toward the forensic score. A score of 40 or more triggers a `SPOOFED` verdict on its own, meaning this single check is sufficient for a definitive finding.
+
+## What it checks
+
+The Texas Instruments bq40z651 maintains a separate Qmax estimate for each of the three cells in a MacBook battery pack. Qmax represents the cell's full chemical storage capacity in mAh, as continuously refined by the Impedance Track™ (IT) algorithm during calibration cycles.
+
+This check reads all three Qmax values from the DataFlash registers and computes the variance:
+
+```python
+if "Qmax" in data:
+    var = max(data["Qmax"]) - min(data["Qmax"])
+    if var == 0:
+        if cycles > 5:
+            log.append({"title": "Physics Violation: Zero Entropy",
+                "desc": f"All three cells report identical capacity. The TI Impedance Track™ algorithm refines each cell independently — after {cycles} cycles, genuine cells always diverge. This data is hardcoded, not measured.",
+                "status": "fail"})
+            score += SCORE_ZERO_ENTROPY
+        else:
+            log.append({"title": "Physics Check: Uncalibrated",
+                "desc": f"Cells identical (0mAh variance) at {cycles} cycles. This is normal for brand-new batteries — the IT algorithm hasn't had enough cycles to refine individual cell values yet.",
+                "status": "warning"})
+    else:
+        log.append({"title": "Physics Check: Passed",
+            "desc": f"Cells show healthy natural variance ({var}mAh). The TI Impedance Track™ algorithm independently refines each cell's Qmax — this divergence is the expected signature of a real, measured battery.",
+            "status": "success"})
+```
+
+## The physics
+
+Lithium cells are manufactured in separate production runs. Even cells from the same batch have microscopic differences in electrode chemistry, electrolyte distribution, and separator geometry. These translate into measurable differences in how each cell holds and delivers charge.
+
+The IT algorithm models each cell independently. As the battery is used and the chip runs calibration cycles, it refines each cell's Qmax estimate based on real measured discharge curves. After 5 or more charge cycles, the three values always diverge — not because the algorithm is imprecise, but because the cells themselves are physically different.
+
+A genuine battery with 50 cycles might have Qmax values like `[4821, 4798, 4809]`. A spoofed battery reports `[5000, 5000, 5000]`. The uniformity is the tell.
+
+<Note>
+The IT algorithm is described in TI bq40z651 TRM §5.3 — Qmax and Impedance Track™. The per-cell independent refinement is not optional behavior: it is a fundamental property of the algorithm architecture.
+</Note>
+
+## Cycle count threshold
+
+The check uses a 5-cycle guard to avoid false positives on brand-new batteries. At the factory, all three cells are initialized to the same default Qmax value. Until the IT algorithm has had enough calibration cycles to refine each cell individually, identical values are expected.
+
+| Cycle count | Qmax variance | Result |
+|-------------|---------------|--------|
+| ≤ 5         | 0 mAh         | Warning — battery too new to evaluate |
+| > 5         | 0 mAh         | **Fail** — physics violation, +40 pts |
+| > 5         | > 0 mAh       | Pass — natural variance confirmed |
+
+## UI states
+
+| Status | Title | Meaning |
+|--------|-------|---------|
+| `success` | Physics Check: Passed | Cells show natural variance; IT algorithm is active |
+| `warning` | Physics Check: Uncalibrated | New battery; not enough cycles to evaluate yet |
+| `fail` | Physics Violation: Zero Entropy | All three cells identical after 5+ cycles — hardcoded |
+
+## Why spoofed batteries trigger this
+
+When a counterfeiter overwrites the DataFlash registers to fake a healthy battery, they typically set all three Qmax cells to the same value — often equal to DesignCapacity (see [Check 3: Lazy Cloning](/checks/lazy-cloning)). This is fast and requires only a single write to a known address.
+
+What they cannot do is reproduce the natural divergence that the IT algorithm creates through real measurement. A forged battery is always perfectly uniform. A real battery never is.
+
+<Warning>
+A zero-entropy result at more than 5 cycles is not ambiguous. The TI IT algorithm cannot produce this outcome on genuine hardware. This is a physics violation, not a heuristic signal.
+</Warning>
+
+## TI reference
+
+**bq40z651 Technical Reference Manual, §5.3 — Qmax and Impedance Track™**
+
+The Qmax per-cell architecture and independent refinement procedure are defined in this section. The register layout for the three-cell Qmax array is part of the DataFlash Chemical Data section.

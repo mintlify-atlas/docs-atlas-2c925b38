@@ -1,0 +1,140 @@
+---
+title: "Run Battery Guardian directly from Python source on macOS"
+description: "Clone the repository, install pywebview, and run Battery Guardian in GUI, browser, or headless mode directly from Python source on macOS."
+---
+
+Running Battery Guardian from source gives you full access to all operating modes — including headless automation via LaunchAgent — and lets you inspect or modify the forensic engine directly. The setup takes under two minutes.
+
+## Requirements
+
+- macOS 10.14 Mojave or later
+- Python 3.9 or later
+- A MacBook with a built-in battery (not compatible with Mac mini, iMac, Mac Pro, or Mac Studio)
+- `pywebview` 4.0 or later (for the native window GUI mode)
+
+## Setup
+
+<Steps>
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/Dannyjay-hub/Battery-Guardian-for-Mac.git
+    cd Battery-Guardian-for-Mac
+    ```
+  </Step>
+
+  <Step title="Install dependencies">
+    The only runtime dependency for GUI mode is `pywebview`. Install it with:
+
+    ```bash
+    pip3 install pywebview
+    ```
+
+    The full `requirements.txt` also includes `pytest` for running the test suite:
+
+    ```
+    pywebview>=4.0
+    pytest>=7.0
+    ```
+
+    `pytest` is not required to run the app.
+  </Step>
+
+  <Step title="Launch the app">
+    ```bash
+    python3 battery_guardian_web.py
+    ```
+
+    A native macOS window opens and the forensic scan runs automatically on startup.
+  </Step>
+</Steps>
+
+## Running modes
+
+Battery Guardian supports four distinct operating modes, all from the same entry point.
+
+<Tabs>
+  <Tab title="Default GUI">
+    Opens a native macOS window powered by `pywebview`. The forensic scan runs as soon as the window loads.
+
+    ```bash
+    python3 battery_guardian_web.py
+    ```
+
+    If `pywebview` is not installed, the app falls back to opening your default browser automatically.
+  </Tab>
+
+  <Tab title="Browser mode">
+    Starts the HTTP server and opens the UI in your default browser instead of a native window. Useful if you prefer browser devtools or are running in an environment where `pywebview` is unavailable.
+
+    ```bash
+    python3 battery_guardian_web.py --no-window
+    ```
+
+    The server runs at `http://localhost:8080`. If port 8080 is occupied, it tries 8081 through 8089 until it finds an available port.
+  </Tab>
+
+  <Tab title="Headless">
+    Performs a full forensic scan with no window or browser. Results are printed to stdout and appended to `~/.battery_guardian_log.json`. Used by the LaunchAgent for scheduled scans.
+
+    ```bash
+    python3 battery_guardian_web.py --auto
+    ```
+  </Tab>
+
+  <Tab title="Enable automation">
+    Installs a macOS LaunchAgent that runs a headless scan daily at 20:00. The argument specifies the number of days before the LaunchAgent automatically unloads itself.
+
+    ```bash
+    python3 battery_guardian_web.py --enable-automation 30
+    ```
+
+    See the [automation guide](/guides/automation) for full details.
+  </Tab>
+</Tabs>
+
+## Server port
+
+The embedded HTTP server starts on port 8080 by default. If that port is in use, the entry point tries ports 8081 through 8089 sequentially:
+
+```python
+for p in range(PORT, PORT + 10):
+    try:
+        httpd = socketserver.ThreadingTCPServer(("127.0.0.1", p), AppHandler)
+        active_port = p
+        port_found = True
+        break
+    except OSError:
+        continue
+```
+
+The active port is logged to stdout on startup:
+
+```
+[INFO] Server running at http://localhost:8080
+```
+
+## Project structure
+
+Each Python module has a distinct responsibility. Understanding this helps when reading the source or contributing new forensic checks.
+
+| Module | Role |
+|---|---|
+| `battery_guardian_web.py` | Entry point — CLI argument parsing, server startup, window management |
+| `bg_scanner.py` | Core forensic engine — runs all 8 checks against parsed ioreg data |
+| `bg_analysis.py` | Pure analysis functions — parsing, scoring, trend computation, formatting |
+| `bg_automation.py` | LaunchAgent installer and share-report generator |
+| `bg_config.py` | Scoring constants, port number, history file path, app version |
+| `bg_state.py` | Shared mutable scan state (thread-safe dict accessed by server and scanner) |
+| `bg_history.py` | Per-scan history persistence — reads and writes `~/.battery_guardian_log.json` |
+| `bg_platform.py` | Platform detection — checks for macOS, identifies Mac model via `system_profiler` |
+| `bg_server.py` | HTTP request handler — routes `/scan`, `/history`, `/share`, and static asset requests |
+
+The HTML frontend (`bg_template.html`) and forensic methodology guide (`bg_guide.html`) are bundled as static files served by `bg_server.py`.
+
+## Running tests
+
+```bash
+pytest
+```
+
+Tests cover the pure analysis functions in `bg_analysis.py` and the history persistence logic in `bg_history.py`. The forensic scanner (`bg_scanner.py`) requires live `ioreg` output and is not covered by unit tests.

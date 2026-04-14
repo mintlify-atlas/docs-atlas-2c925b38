@@ -1,0 +1,106 @@
+---
+title: "Install Battery Guardian on macOS — DMG or source"
+description: "Install Battery Guardian via the pre-built DMG installer or run directly from Python source. Requires macOS 10.14 Mojave or later on any MacBook."
+---
+
+Battery Guardian runs on any MacBook with a built-in battery and macOS 10.14 Mojave or later. You can install it in two ways: download the pre-built app from GitHub Releases, or clone the repository and run it with Python.
+
+## System requirements
+
+- macOS 10.14 Mojave or later
+- MacBook with a built-in battery (not compatible with Mac Mini, iMac, Mac Pro, or Mac Studio)
+- Python 3.9 or later — required only for the **Run from source** method
+
+## Installation methods
+
+<Tabs>
+  <Tab title="Pre-built DMG">
+    The pre-built DMG contains a self-contained `.app` bundle with no runtime dependencies. You do not need Python installed.
+
+    <Warning>
+      Battery Guardian is not notarized with Apple. On first launch, macOS Gatekeeper will block the app with an "unidentified developer" warning. Do not move the app to Trash — follow the steps below to open it correctly.
+    </Warning>
+
+    <Steps>
+      <Step title="Download the DMG">
+        Go to the [GitHub Releases page](https://github.com/Dannyjay-hub/Battery-Guardian-for-Mac/releases) and download `BatteryGuardian_v1.3.2.dmg`.
+      </Step>
+      <Step title="Open the DMG">
+        Double-click the downloaded `.dmg` file to mount it. A Finder window will open showing the Battery Guardian app and an Applications folder shortcut.
+      </Step>
+      <Step title="Drag to Applications">
+        Drag **Battery Guardian** to the **Applications** folder shortcut in the DMG window.
+      </Step>
+      <Step title="Read the first-launch instructions">
+        Open **ReadMeFirst.html** inside the DMG before launching the app. It contains the Gatekeeper bypass steps for your macOS version.
+      </Step>
+      <Step title="Bypass Gatekeeper on first launch">
+        Do not double-click the app. Instead:
+
+        1. Open **Finder** and navigate to **Applications**
+        2. **Right-click** Battery Guardian and select **Open**
+        3. If macOS shows "cannot be verified", click **Cancel** — do not click Move to Trash
+        4. Right-click again and select **Open** a second time
+        5. A dialog will appear with an **Open** button — click it
+
+        After completing this once, the app will open normally on subsequent launches.
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="Run from source">
+    Running from source requires Python 3.9+ and a single dependency (`pywebview`). The app runs as a native macOS window.
+
+    <Steps>
+      <Step title="Clone the repository">
+        ```bash
+        git clone https://github.com/Dannyjay-hub/Battery-Guardian-for-Mac.git
+        cd Battery-Guardian-for-Mac
+        ```
+      </Step>
+      <Step title="Install the dependency">
+        Battery Guardian has one runtime dependency for the native window:
+
+        ```bash
+        pip3 install pywebview
+        ```
+      </Step>
+      <Step title="Run the app">
+        ```bash
+        python3 battery_guardian_web.py
+        ```
+
+        A native macOS window opens and the forensic scan runs automatically on launch.
+      </Step>
+    </Steps>
+
+    <Note>
+      The `--no-window` flag opens Battery Guardian in your default browser instead of a native window, which is useful if `pywebview` has trouble on your system:
+
+      ```bash
+      python3 battery_guardian_web.py --no-window
+      ```
+    </Note>
+  </Tab>
+</Tabs>
+
+## Verifying the installation
+
+After launching Battery Guardian, the scan runs automatically. Within about one second you will see:
+
+- A **verdict** — `GENUINE`, `SUSPICIOUS`, or `SPOOFED`
+- A **health score** from 0–100
+- A set of **metrics cards** showing cycle count, operating time, manufacture date, and temperature
+- A detailed **check log** showing the pass/fail result for each forensic check
+
+If the window opens but shows an error, confirm you are running on a MacBook with a built-in battery. Battery Guardian is not compatible with desktop Mac models.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Run your first scan" icon="rocket" href="/quickstart">
+    Learn how to read the verdict, health score, and check log
+  </Card>
+  <Card title="Run from source — full guide" icon="code" href="/guides/running-from-source">
+    Build options, flags, and troubleshooting for source installs
+  </Card>
+</CardGroup>

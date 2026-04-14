@@ -1,97 +1,69 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "Battery Guardian: MacBook Battery Forensics for macOS"
+description: "Battery Guardian audits your MacBook battery chip using 8 physics-based forensic checks to detect counterfeit, reprogrammed, and spoofed batteries."
 ---
 
-## Setting up
+Battery Guardian is a macOS forensic tool that reads directly from the Texas Instruments Smart Battery System (SBS) chip inside your MacBook battery and applies 8 independent physics-based checks to determine whether your battery is genuine or faked. Unlike tools that simply display what the chip reports, Battery Guardian **audits** the data using invariants from the TI firmware specification that a spoofed chip cannot fake without contradicting itself.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/installation">
+    Download the pre-built app or run from source in minutes
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Run your first forensic scan and interpret the results
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="How It Works" icon="microscope" href="/forensics/overview">
+    Understand the TI chip registers and forensic methodology
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="Forensic Checks" icon="shield-check" href="/checks/zero-entropy">
+    Explore all 8 physics-based battery authenticity checks
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Why Battery Guardian exists
 
-Everything you need to create world-class documentation.
+The MacBook battery replacement market is flooded with counterfeit and reprogrammed chips. These batteries report 100% health regardless of actual cell condition, show falsified cycle counts, clone another battery's serial number, and silently degrade without warning.
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+Existing tools like CoconutBattery, iStatMenus, and macOS System Information only read and display the data the chip reports — they have no way to tell you if that data is real. Battery Guardian doesn't just read the data, it audits it.
 
-## Need inspiration?
+<Steps>
+  <Step title="Install Battery Guardian">
+    Download `BatteryGuardian_v1.3.2.dmg` from [GitHub Releases](https://github.com/Dannyjay-hub/Battery-Guardian-for-Mac/releases) and drag the app to your Applications folder.
+  </Step>
+  <Step title="Launch and scan">
+    Open Battery Guardian. The forensic scan runs automatically on launch — results appear within a second using a single `ioreg` snapshot.
+  </Step>
+  <Step title="Read your verdict">
+    Battery Guardian returns one of three verdicts: **GENUINE**, **SUSPICIOUS**, or **SPOOFED**, backed by a detailed log of every check performed.
+  </Step>
+  <Step title="Track over time">
+    Schedule daily background scans via the built-in LaunchAgent automation to detect time-based anomalies like frozen clocks.
+  </Step>
+</Steps>
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+## Key capabilities
+
+<CardGroup cols={2}>
+  <Card title="8 forensic checks" icon="list-check" href="/forensics/overview">
+    Each check is grounded in TI bq40z651 chip specifications and detects a specific spoofing pattern
+  </Card>
+  <Card title="Zero runtime dependencies" icon="ban" href="/installation">
+    Uses only the native macOS `ioreg` command — no third-party libraries required at runtime
+  </Card>
+  <Card title="Physics-based scoring" icon="weight-scale" href="/forensics/scoring-model">
+    Weighted penalty system produces GENUINE / SUSPICIOUS / SPOOFED verdicts with documented thresholds
+  </Card>
+  <Card title="Scheduled automation" icon="clock" href="/guides/automation">
+    Install a macOS LaunchAgent to run headless scans daily and enable time-based clock verification
+  </Card>
+  <Card title="Scan history & trends" icon="chart-line" href="/guides/history-and-trends">
+    Track battery health and cycle counts over time with per-scan history stored locally
+  </Card>
+  <Card title="Shareable reports" icon="share" href="/guides/sharing-reports">
+    Export a plain-text forensic report to share with a repair shop or reseller
+  </Card>
+</CardGroup>
+
+<Note>
+  Battery Guardian requires a MacBook with a built-in battery running macOS 10.14 Mojave or later. It is not compatible with Mac Mini, iMac, Mac Pro, or Mac Studio.
+</Note>

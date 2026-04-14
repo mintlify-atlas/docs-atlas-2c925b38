@@ -1,0 +1,158 @@
+---
+title: "Schedule daily Battery Guardian scans with LaunchAgent"
+description: "Install a macOS LaunchAgent to run headless Battery Guardian scans automatically every day at 20:00, with configurable expiry and auto-cleanup."
+---
+
+Battery Guardian can run without a GUI on a daily schedule using a native macOS LaunchAgent. This lets you accumulate scan history in the background — and, critically, enables the **Frozen Clock check** (Check 8), which requires two scans taken at least 30 hours apart to determine whether `TotalOperatingTime` is actually incrementing.
+
+## How automation works
+
+When you enable automation, Battery Guardian installs a property list (plist) into `~/Library/LaunchAgents/` and registers it with `launchctl`. Each day at 20:00 the LaunchAgent invokes the entry-point script with `--auto`, which performs a full forensic scan without opening any window and writes the result to `~/.battery_guardian_log.json`.
+
+After the number of days you specified has elapsed, the LaunchAgent unloads and removes itself during the next scheduled invocation — no manual cleanup required.
+
+Automation configuration is stored at:
+
+```
+~/.battery_guardian/automation_config.json
+```
+
+Scan results are appended to:
+
+```
+~/.battery_guardian_log.json
+```
+
+<Note>
+  When running from the pre-built `.app` bundle, the LaunchAgent calls the compiled binary directly with `--auto`. When running from source, it calls the Python entry point. Both modes are fully supported — Battery Guardian detects the execution context automatically using `sys.frozen`.
+</Note>
+
+## Setup
+
+<Steps>
+  <Step title="Clone and install dependencies">
+    If you have not already run Battery Guardian from source, clone the repository and install `pywebview`:
+
+    ```bash
+    git clone https://github.com/Dannyjay-hub/Battery-Guardian-for-Mac.git
+    cd Battery-Guardian-for-Mac
+    pip3 install pywebview
+    ```
+  </Step>
+
+  <Step title="Enable automation">
+    Run the following command, replacing `30` with the number of days you want daily scans to run:
+
+    ```bash
+    python3 battery_guardian_web.py --enable-automation 30
+    ```
+
+    This installs the LaunchAgent plist at:
+
+    ```
+    ~/Library/LaunchAgents/com.batteryguardian.daily.plist
+    ```
+
+    It also writes an expiry config to `~/.battery_guardian/automation_config.json`:
+
+    ```json
+    {
+      "installed_at": "2026-04-14T09:00:00.000000",
+      "expires_after_days": 30,
+      "hour": 20,
+      "minute": 0
+    }
+    ```
+  </Step>
+
+  <Step title="Verify the LaunchAgent is loaded">
+    Confirm `launchctl` has registered the agent:
+
+    ```bash
+    launchctl list | grep batteryguardian
+    ```
+
+    A line beginning with a PID or `-` followed by `0` and `com.batteryguardian.daily` means the agent is loaded and has exited cleanly after its last run (or is waiting for its first scheduled time).
+  </Step>
+
+  <Step title="Run a manual headless scan">
+    You can trigger an immediate headless scan at any time without waiting for the 20:00 schedule:
+
+    ```bash
+    python3 battery_guardian_web.py --auto
+    ```
+
+    The scan result is printed to stdout and appended to `~/.battery_guardian_log.json`. No window opens.
+  </Step>
+</Steps>
+
+## The LaunchAgent plist
+
+The installed plist schedules the scan using a calendar interval rather than a repeating timer, which means it fires at a fixed wall-clock time and survives reboots automatically.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.batteryguardian.daily</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/python3</string>
+        <string>/Users/you/.battery_guardian/bg_auto.py</string>
+        <string>--auto</string>
+    </array>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>20</integer>
+        <key>Minute</key>
+        <integer>0</integer>
+    </dict>
+    <key>RunAtLoad</key>
+    <false/>
+    <key>StandardOutPath</key>
+    <string>/tmp/battery_guardian.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/battery_guardian.err</string>
+</dict>
+</plist>
+```
+
+stdout and stderr from each scheduled run are written to `/tmp/battery_guardian.log` and `/tmp/battery_guardian.err` respectively.
+
+## Why automation matters: the Frozen Clock check
+
+Check 8 — Frozen Clock — detects whether `TotalOperatingTime` is incrementing between scans. This register is a cumulative hour counter maintained by the Texas Instruments chip. A genuine chip increments it continuously whenever the system is powered on.
+
+The check uses a 30-hour threshold (above the chip's confirmed 24-hour update cycle) to eliminate false positives from Macs that were powered off between scans. **This check is silent on the first scan** — it only fires when a previous scan exists in history and the gap between scans is at least 30 hours.
+
+Running daily scans via LaunchAgent satisfies this requirement automatically.
+
+## Auto-expiry
+
+The LaunchAgent does not run indefinitely. Each time `--auto` is invoked, Battery Guardian checks `automation_config.json` and computes whether the expiry threshold has been reached:
+
+```python
+installed_at = datetime.fromisoformat(config["installed_at"])
+expires_days = config.get("expires_after_days", 0)
+if expires_days > 0 and (datetime.now() - installed_at).days >= expires_days:
+    subprocess.run(["launchctl", "unload", plist_path], capture_output=True)
+    os.remove(plist_path)
+```
+
+Once expired, the plist is unloaded from `launchctl` and deleted from disk.
+
+## Manual uninstall
+
+To remove the LaunchAgent before it expires naturally:
+
+```bash
+launchctl unload ~/Library/LaunchAgents/com.batteryguardian.daily.plist
+rm ~/Library/LaunchAgents/com.batteryguardian.daily.plist
+rm ~/.battery_guardian/automation_config.json
+```
+
+Scan history in `~/.battery_guardian_log.json` is not removed by this process — only the scheduling mechanism is uninstalled.

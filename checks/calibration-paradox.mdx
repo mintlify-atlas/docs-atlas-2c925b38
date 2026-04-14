@@ -1,0 +1,80 @@
+---
+title: "Check 6: Calibration Paradox — impossible cycle timeline"
+description: "Detects cycle counter resets by identifying mathematically impossible timelines — the last Qmax calibration cycle cannot exceed the current total cycle count."
+---
+
+The Calibration Paradox check is Battery Guardian's most definitive signal. It does not rely on thresholds, probabilities, or physical heuristics. It relies on a logical impossibility: a calibration event recorded at a cycle number higher than the battery's current cycle count. That cannot happen on genuine hardware under any circumstances.
+
+This check contributes **50 points** toward the forensic score — the highest of any single check — and is a binary, deterministic result.
+
+## What it checks
+
+The TI bq40z651 maintains two cycle-related registers:
+
+- **`CycleCount`** — the current total number of charge cycles completed
+- **`CycleCountLastQmax`** — the cycle number at which the most recent Qmax calibration occurred
+
+`CycleCountLastQmax` records when, in terms of cycles, the chip last ran a full Qmax calibration. By definition, this event must have happened in the past — it must be less than or equal to the current `CycleCount`. If it is greater, the cycle counter was reset after the calibration event was recorded.
+
+```python
+lq = data.get("CycleCountLastQmax")
+cc = data.get("CycleCount")
+if lq is not None and cc is not None:
+    if lq > cc:
+        log.append({"title": "Calibration Paradox: Detected",
+            "desc": f"Last Qmax calibration was recorded at cycle {lq}, but the "
+                    f"battery currently claims only {cc} cycles. A calibration "
+                    f"cannot occur in the future — the cycle counter was reset "
+                    f"after calibration. This is a mathematically impossible "
+                    f"timeline on genuine hardware.",
+            "status": "fail"})
+        score += SCORE_CALIBRATION_PARADOX
+    else:
+        log.append({"title": "Calibration Timeline: Consistent",
+            "desc": f"Last calibration at cycle {lq}, current cycle {cc}. "
+                    f"CycleCountLastQmax can never legally exceed CycleCount — "
+                    f"this timeline is physically valid.",
+            "status": "success"})
+```
+
+## The physics
+
+`CycleCount` increments monotonically as the battery is used. The chip has no legitimate mechanism for decrementing it. `CycleCountLastQmax` is written at the moment of calibration, recording the value of `CycleCount` at that instant.
+
+When a spoofer resets `CycleCount` to a lower number (for example, to make a 500-cycle battery appear to have only 50 cycles), they are decrementing a register that the chip's calibration subsystem has already referenced. The calibration record remains at the original cycle number. The resulting state — `CycleCountLastQmax > CycleCount` — is a direct contradiction that cannot exist in any legitimate hardware state.
+
+## What it proves
+
+Unlike probabilistic checks that flag suspicious patterns, this check produces a binary verdict:
+
+| `CycleCountLastQmax` vs `CycleCount` | Interpretation |
+|--------------------------------------|----------------|
+| `CycleCountLastQmax` ≤ `CycleCount` | Timeline valid — calibration happened in the past |
+| `CycleCountLastQmax` > `CycleCount` | **Impossible** — cycle counter was reset after calibration |
+
+There is no threshold, no tolerance band, and no ambiguous middle case. A single count of excess is sufficient.
+
+## UI states
+
+| Status | Title | Meaning |
+|--------|-------|---------|
+| `success` | Calibration Timeline: Consistent | Timeline physically valid; no counter reset detected |
+| `fail` | Calibration Paradox: Detected | CycleCountLastQmax > CycleCount; cycle counter was reset |
+
+When a paradox is detected, the UI shows both values — the claimed current cycle count and the calibration cycle record — making the contradiction immediately visible.
+
+## Why this is the most definitive check
+
+Most forensic signals are physical invariants: things that are extremely unlikely but not logically impossible. A zero-entropy result is a physics violation. An identical DOD0 across all cells is deeply suspicious. But the Calibration Paradox is a logical impossibility — not just unlikely, but structurally impossible given the chip's own record-keeping.
+
+A spoofer who resets the cycle counter to resell a used battery as new inevitably leaves this contradiction behind. The calibration record cannot be retroactively adjusted to match the new, lowered cycle count without also re-running a real calibration cycle — which would require actually discharging and recharging the cells under controlled conditions and letting the IT algorithm run to completion.
+
+<Warning>
+A detected Calibration Paradox is not a heuristic finding. It is a mathematical proof that the cycle counter was manipulated. There is no hardware fault, firmware edge case, or battery condition that produces `CycleCountLastQmax > CycleCount` on genuine, unmodified hardware.
+</Warning>
+
+## TI reference
+
+**bq40z651 Technical Reference Manual, §5.3.2 — CycleCount Registers**
+
+This section defines both `CycleCount` and `CycleCountLastQmax`, their update conditions, and their relationship within the IT algorithm calibration cycle. The monotonic property of `CycleCount` is an architectural invariant of the gas gauge design.

@@ -1,0 +1,124 @@
+---
+title: "Check 4: DOD0 Calibration — detecting fabricated records"
+description: "Detects fabricated calibration records via three DOD0 sub-checks, catching spoofers who patch Qmax registers but leave inconsistent calibration data behind."
+---
+
+The DOD0 Calibration Tampering check examines the Depth of Discharge register — a calibration record that most spoofers overlook when patching DataFlash values. A battery that has fake Qmax values often has impossible or uncalibrated DOD0 data as well, and this check finds the inconsistency.
+
+This check contributes **30 points** toward the forensic score.
+
+## What it checks
+
+`DOD0` records the Depth of Discharge measured during the most recent full calibration cycle — how much charge was actually extracted from each cell before the IT algorithm locked in its measurement. This check runs three independent sub-checks against this register:
+
+- **Sub-check A** — All three DOD0 values are identical across cells (platform-agnostic)
+- **Sub-check B** — DOD0 equals 16384 with `DataFlashWriteCount = 0` (Intel/bq20z451 BMS reset pattern)
+- **Sub-check C** — DOD0 equals `DesignCapacity` in mAh (Apple Silicon/bq40z55 fabricated calibration)
+
+Additionally, a standalone **DataFlash Write Count** check fires when `DataFlashWriteCount = 0` at more than 10 cycles.
+
+## The physics
+
+### Why DOD0 cells should differ
+
+The IT algorithm runs per-cell calibration independently. Each cell discharges at a slightly different rate due to internal resistance differences, electrode geometry, and chemistry variation. After any real calibration cycle, the three DOD0 values reflect these physical differences and are always distinct.
+
+Identical values across all three cells mean the calibration data was not independently measured — it was either factory-reset or written from a single source.
+
+### Sub-check B: the 16384 Intel reset pattern
+
+On Intel MacBook batteries using the bq20z451, DOD0 is expressed in internal TI units where `16384 = 100% discharged`. Per TI SLUU313A §2.4.2, a value of 16384 represents the absolute maximum possible discharge depth.
+
+On a genuine battery that has been through real calibration cycles, DOD0 is always refined below 16384 — the algorithm never records a perfect 100% discharge. When all three cells show `DOD0 = 16384` and `DataFlashWriteCount = 0`, the chip was reset or replaced: the gauge has never completed a real calibration cycle.
+
+### Sub-check C: the Apple Silicon mAh match
+
+On Apple Silicon MacBooks using the bq40z55, DOD0 is reported in mAh rather than internal units. A genuine calibration always extracts slightly less than the rated capacity — cell chemistry, termination voltage, and temperature mean that `DOD0` never exactly equals `DesignCapacity`. An exact match means the record was fabricated.
+
+## Check logic
+
+```python
+if "DOD0" in data:
+    dod = data["DOD0"]
+    writes = data.get("DataFlashWriteCount", None)
+
+    # Sub-check A: All three identical (platform-agnostic)
+    if len(dod) >= 3 and dod[0] == dod[1] == dod[2] and cycles > 5:
+        # Sub-check B: Intel BMS reset pattern
+        if dod[0] == 16384 and writes == 0:
+            log.append({"title": "DOD0: BMS Chip Reset Detected",
+                "desc": f"All three cells report DOD0 = {dod[0]} (100% discharged "
+                        f"in TI internal units). DataFlashWriteCount = 0 confirms "
+                        f"the gauge DataFlash has never been written.",
+                "status": "fail"})
+            score += SCORE_CALIBRATION_TAMPERING
+        else:
+            # All identical but not the specific Intel pattern
+            log.append({"title": "DOD0: Identical Across All Cells",
+                "desc": f"All three cells report the same DOD0 value ({dod[0]}). "
+                        f"After {cycles} cycles, genuine cells always diverge.",
+                "status": "fail"})
+            score += SCORE_CALIBRATION_TAMPERING
+
+    # Sub-check C: DOD0 == DesignCapacity (Apple Silicon mAh check)
+    elif "DesignCapacity" in data and dod[0] == data["DesignCapacity"]:
+        log.append({"title": "Calibration Tampering: DOD0",
+            "desc": f"Depth of Discharge ({dod[0]}mAh) equals Design Capacity "
+                    f"({data['DesignCapacity']}mAh). A real calibration always "
+                    f"discharges slightly less than the rated spec.",
+            "status": "fail"})
+        score += SCORE_CALIBRATION_TAMPERING
+
+    else:
+        log.append({"title": "Calibration Record: Valid",
+            "desc": f"DOD0 values are distinct across cells and within expected "
+                    f"calibration range.",
+            "status": "success"})
+
+# DataFlash Write Count check
+if "DataFlashWriteCount" in data and cycles > 10:
+    if data["DataFlashWriteCount"] == 0:
+        log.append({"title": "DataFlash: Zero Write Count",
+            "desc": f"DataFlashWriteCount = 0 at {cycles} cycles. A genuine BMS "
+                    f"chip writes calibration data continuously — zero writes means "
+                    f"the chip was never genuinely calibrated.",
+            "status": "fail"})
+        score += 25
+```
+
+## Sub-check summary
+
+| Sub-check | Trigger condition | Platform | Points |
+|-----------|-------------------|----------|--------|
+| A — Identical DOD0 cells | All three DOD0 values equal, cycles > 5 | All | 30 |
+| B — 16384 reset pattern | A + DOD0 = 16384 + WriteCount = 0 | Intel/bq20z451 | 30 |
+| C — DOD0 = DesignCapacity | DOD0[0] equals DesignCapacity in mAh | Apple Silicon/bq40z55 | 30 |
+| DataFlash Write Count | WriteCount = 0 at cycles > 10 | Intel/bq20z451 | 25 |
+
+<Note>
+Sub-checks A and B are not additive — B is a specific case of A. When the Intel reset pattern is detected, it scores 30 pts once, not twice. The DataFlash Write Count check scores separately.
+</Note>
+
+## UI states
+
+| Status | Title | Meaning |
+|--------|-------|---------|
+| `success` | Calibration Record: Valid | DOD0 values distinct; per-cell calibration confirmed |
+| `fail` | DOD0: BMS Chip Reset Detected | Intel reset pattern — chip never calibrated |
+| `fail` | DOD0: Identical Across All Cells | All three cells equal after 5+ cycles |
+| `fail` | Calibration Tampering: DOD0 | Apple Silicon DOD0 equals DesignCapacity |
+| `fail` | DataFlash: Zero Write Count | No calibration writes at 10+ cycles |
+| `success` | DataFlash: Write History Confirmed | Normal write-per-cycle ratio observed |
+
+## Why this catches what Qmax checks miss
+
+Spoofers who know to patch Qmax registers often stop there. They forget — or don't know — that `DOD0` stores independent calibration records that the IT algorithm writes separately. A battery with forged Qmax values and untouched DOD0 registers will have internally inconsistent calibration data. Check 4 finds that inconsistency.
+
+<Tip>
+A battery that fails both Check 3 (Lazy Cloning) and Check 4 (DOD0 Tampering) has contradictory data in two different subsystems of the DataFlash — strong corroborating evidence of deliberate manipulation.
+</Tip>
+
+## TI references
+
+- **SLUU313A §2.4.2** — Gas Gauging / Impedance Track Configuration (Intel/bq20z451 DOD0 units and the 16384 maximum value)
+- **SLUU276 §5.4** — DOD0 Calibration (the calibration procedure and expected DOD0 range)

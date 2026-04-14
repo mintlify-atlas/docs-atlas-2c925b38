@@ -1,0 +1,85 @@
+---
+title: "Check 2: Internal Resistance — Qmax versus FCC gap"
+description: "Detects suspiciously small gaps between chemical capacity and usable output — after 30+ cycles, both values sharing the same source is a spoofing indicator."
+---
+
+The Internal Resistance check measures the gap between two related but distinct capacity figures that the chip maintains separately. When that gap is nearly zero on an aged battery, it means both numbers came from the same place — not from independent physics.
+
+This check contributes **25 points** toward the forensic score.
+
+## What it checks
+
+Every TI SBS-compliant chip maintains two distinct capacity figures:
+
+- **Qmax** — the cell's full chemical storage capacity, measured at the electrode level by the Impedance Track™ algorithm
+- **FCC (Full Charge Capacity)** — also reported as `AppleRawMaxCapacity` — the usable capacity delivered to the system under real load conditions
+
+On genuine hardware these two values are always different, and the gap grows over time. This check computes the raw mAh gap and flags batteries where it is suspiciously small:
+
+```python
+if "Qmax" in data and "AppleRawMaxCapacity" in data and "DesignCapacity" in data:
+    dc = data["DesignCapacity"]
+    qmax_raw = max(data["Qmax"])
+    fcc_raw = data["AppleRawMaxCapacity"]
+    gap_mah = qmax_raw - fcc_raw
+    if dc > 0:
+        gap_pct = (gap_mah / dc) * 100
+        if gap_pct > 3:
+            log.append({"title": "Internal Resistance: Normal", ...})
+        elif gap_pct < 1 and cycles > 30:
+            log.append({"title": "Internal Resistance: Suspicious", ...})
+            score += SCORE_INTERNAL_RESISTANCE
+        elif gap_pct < 1 and cycles <= 30:
+            log.append({"title": "Internal Resistance: New Battery", ...})
+        # 1–3% gap: ambiguous zone — no verdict
+```
+
+<Note>
+The comparison uses raw mAh values, not rounded percentages. Integer truncation in percentage arithmetic can produce apparent gaps of 0% on batteries that are actually within 1% — comparing mAh directly avoids this artifact.
+</Note>
+
+## The physics
+
+Internal resistance is an electrochemical property that increases as a lithium-ion cell ages. Every time a cell charges and discharges, the electrode surfaces degrade slightly, the SEI layer grows, and lithium inventory is lost. The result is that more energy is dissipated as heat during discharge, and less reaches the terminals.
+
+The IT algorithm captures this through two separate tracking systems:
+
+1. **Qmax** tracks stored chemical energy — what the cell can hold at the electrode
+2. **FCC** tracks deliverable energy — what reaches the system after resistive losses
+
+As internal resistance grows, the gap between Qmax and FCC grows with it. After one month of typical use (~30 cycles), this gap reliably exceeds 1% of design capacity. After six months it is typically 3–5%. It never closes — internal resistance does not decrease with use.
+
+When both values are nearly the same after 30+ cycles, the most probable explanation is that both were written from the same hardcoded source.
+
+## Thresholds
+
+| Gap (% of DesignCapacity) | Cycle count | Result |
+|---------------------------|-------------|--------|
+| > 3%                      | Any         | Pass — normal impedance gap |
+| 1–3%                      | Any         | No verdict — ambiguous (young battery, early aging) |
+| < 1%                      | ≤ 30        | Warning — new battery, gap not yet developed |
+| < 1%                      | > 30        | **Fail** — suspicious, +25 pts |
+
+## UI states
+
+| Status | Title | Meaning |
+|--------|-------|---------|
+| `success` | Internal Resistance: Normal | Qmax-FCC gap confirms real impedance accumulation |
+| `warning` | Internal Resistance: New Battery | Gap not yet developed; battery under ~1 month old |
+| `fail` | Internal Resistance: Suspicious | Near-zero gap after 30+ cycles — hardcoded values suspected |
+
+## Why the comparison matters
+
+A spoofer writing DataFlash values typically sets Qmax and FCC to the same target (often DesignCapacity or close to it) to maximize the reported health percentage. They are writing the same number into two different registers, so the gap between them is zero or near-zero.
+
+On genuine hardware, Qmax and FCC are computed by independent code paths inside the chip firmware. They converge over time but never meet — there is always a physically real gap between stored energy and delivered energy.
+
+<Tip>
+This check is most powerful in combination with Check 1 (Zero Entropy) and Check 3 (Lazy Cloning). A battery that fails all three has three separate physics violations pointing to the same conclusion.
+</Tip>
+
+## TI reference
+
+**SLUU276 — Impedance Track Technology, §4.2 — Impedance Track™ Algorithm**
+
+This document describes the two-tier capacity model (Qmax vs FCC), the internal resistance accumulation mechanism, and how the IT algorithm maintains and updates both values independently during operation.

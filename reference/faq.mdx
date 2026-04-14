@@ -1,0 +1,137 @@
+---
+title: "Battery Guardian FAQ — compatibility, verdicts, and setup"
+description: "Answers to common questions about Mac compatibility, false positives, interpreting SPOOFED and SUSPICIOUS verdicts, scan history, and scheduled automation."
+---
+
+Common questions about Battery Guardian covering compatibility, installation, understanding verdicts, and how the forensic checks work in practice.
+
+<AccordionGroup>
+
+  <Accordion title="Is Battery Guardian compatible with my Mac model?">
+    Battery Guardian requires a MacBook with a built-in battery. It is **not compatible** with desktop Macs: Mac Mini, iMac, Mac Pro, and Mac Studio have no internal battery and no battery management IC to read from.
+
+    **Supported hardware:**
+    - MacBook Air (all generations)
+    - MacBook Pro (all generations)
+    - MacBook (all generations)
+
+    **Minimum macOS version:** macOS 10.14 Mojave or later.
+  </Accordion>
+
+  <Accordion title="Do I need to install anything to run the pre-built app?">
+    No. The `.app` bundle distributed in the DMG is fully self-contained — Python, pywebview, and all dependencies are bundled inside it. Drag it to Applications and open it.
+
+    If you are running **from source**, you need:
+    - Python 3.9 or later
+    - pywebview (`pip3 install pywebview`)
+
+    All forensic checks use only the native macOS `ioreg` command. There are no other runtime dependencies.
+  </Accordion>
+
+  <Accordion title='Why does macOS say the app "cannot be verified"?'>
+    Battery Guardian is not notarized by Apple. macOS Gatekeeper blocks unnotarized apps by default. To open it safely:
+
+    1. **Do not double-click** the app — this triggers Gatekeeper and moves it to quarantine.
+    2. **Right-click** the app icon and choose **Open**.
+    3. If macOS shows a "cannot be verified" dialog, click **Cancel** — do **not** click "Move to Trash".
+    4. Right-click the app again and choose **Open** a second time.
+    5. A new dialog will appear with an **Open** button — click it.
+
+    <Warning>
+      If you click "Move to Trash" in the Gatekeeper dialog, macOS deletes the app. Click Cancel instead and follow the right-click → Open steps above.
+    </Warning>
+
+    This is a one-time step. macOS remembers your choice and will open the app normally on subsequent launches.
+  </Accordion>
+
+  <Accordion title="What does SUSPICIOUS mean? Should I be concerned?">
+    **SUSPICIOUS** means one or more forensic checks detected anomalies worth investigating, but no single check crossed the SPOOFED threshold of 40 points. The total penalty score is greater than 0 but less than 40.
+
+    This verdict can appear legitimately in two situations:
+
+    - **Brand-new batteries** that have not yet completed enough charge cycles for the TI Impedance Track™ algorithm to refine per-cell values. Checks that require 5+ or 30+ cycles are skipped or marked as warnings.
+    - **Unusual usage patterns** such as a Mac that is rarely discharged, which can affect the Internal Resistance Gap check at low cycle counts.
+
+    **Recommended action:** Run a second scan after more usage cycles (aim for 5–10 additional cycles). If the verdict remains SUSPICIOUS or escalates to SPOOFED, investigate the battery's origin.
+
+    <Note>
+      A SUSPICIOUS verdict from a single low-weight check (e.g. Internal Resistance at 25 pts) on a new battery is not cause for alarm. Review the individual check results in the scan log for context.
+    </Note>
+  </Accordion>
+
+  <Accordion title="Can I get a false positive — a genuine battery flagged as SPOOFED?">
+    The checks are engineered with conservative thresholds to minimise false positives:
+
+    - **Clock Integrity** and **Calibration Paradox** (50 pts each) are mathematically or physically impossible to trigger on genuine hardware. They detect conditions that cannot exist without active data manipulation.
+    - **Zero Entropy**, **Lazy Cloning**, **DOD0 Tampering**, and **Chip Origin** all include cycle-count guards — they either skip entirely or emit warnings (not penalties) on batteries under 5–30 cycles.
+    - **Frozen Clock** requires two scans at least 30 hours apart and accounts for Macs that were powered off between scans.
+    - **Internal Resistance Gap** only scores batteries with more than 30 cycles.
+
+    A SPOOFED verdict (score ≥ 40) requires at least one high-confidence failure. It is not reachable through accumulated low-weight borderline readings alone.
+  </Accordion>
+
+  <Accordion title='Why does the Frozen Clock check show "No Baseline Yet"?'>
+    The Frozen Clock check (Check 8) compares `TotalOperatingTime` between two scans taken at least **30 hours apart**. On the very first scan there is no previous data to compare against, so the check logs "No Baseline Yet" and does not score.
+
+    **To enable this check:**
+
+    1. Run an initial scan and close Battery Guardian.
+    2. Use your Mac normally for at least 30 hours.
+    3. Run a second scan. Battery Guardian will compare the two snapshots and verify that the chip's internal hour counter advanced as expected.
+
+    For ongoing monitoring, use `--enable-automation` to schedule daily scans automatically:
+
+    ```bash
+    python3 battery_guardian_web.py --enable-automation 30
+    ```
+  </Accordion>
+
+  <Accordion title="Where is my scan history stored?">
+    All scan history is stored locally in a single JSON file:
+
+    ```
+    ~/.battery_guardian_log.json
+    ```
+
+    The file contains a JSON array of up to 100 scan entries. Each entry includes the full parsed register snapshot, health score, verdict, and timestamp. When the limit of 100 entries is reached, the oldest entry is removed to make room for each new scan.
+
+    You can export the full history to your Desktop at any time using the **Export History** button in the UI, which writes `~/Desktop/battery_guardian_export.json`.
+  </Accordion>
+
+  <Accordion title="Does Battery Guardian send any data over the internet?">
+    No. Battery Guardian has no network connectivity. It reads data exclusively from the local `ioreg` command:
+
+    ```bash
+    ioreg -l -w0 -r -c AppleSmartBattery
+    ```
+
+    All scan data is stored locally in `~/.battery_guardian_log.json`. No telemetry, analytics, or crash reporting of any kind is included. The HTTP server it starts (`localhost:8080`) binds only to `127.0.0.1` and is not accessible from other machines on your network.
+  </Accordion>
+
+  <Accordion title="Can Battery Guardian run on Intel Macs?">
+    Yes. The forensic checks are validated against both Intel and Apple Silicon MacBook hardware.
+
+    The checks account for platform differences in the underlying TI chip family:
+
+    - **Intel Macs** use the **bq20z451** chip. `DOD0` values are stored in TI internal units (16384 = 100% discharged per SLUU313A §2.4.2). The DOD0 check detects both the Intel-specific reset pattern (`DOD0 = 16384` with `DataFlashWriteCount = 0`) and the general identical-cells pattern.
+    - **Apple Silicon Macs** use the **bq40z55** chip. `DOD0` is reported in mAh, so the check compares against `DesignCapacity` directly.
+
+    All other checks (Clock Integrity, Calibration Paradox, Zero Entropy, Lazy Cloning, Chip Origin, Internal Resistance, Frozen Clock) apply identically across both platforms.
+  </Accordion>
+
+  <Accordion title="What should I do if I get a SPOOFED verdict?">
+    A SPOOFED verdict means multiple independent forensic signals — grounded in TI chip specifications — indicate the battery management chip has been tampered with, reset, or replaced with a reprogrammed unit.
+
+    **Recommended steps:**
+
+    1. **Stop using the battery under demanding conditions.** Spoofed batteries may hide capacity degradation and safety flags.
+    2. **Contact the seller or repair shop** that supplied or serviced the battery. Present the scan results as documentation.
+    3. **Generate a shareable report** using the Share button in the UI. This copies a plain-text forensic summary to your clipboard that you can paste into a repair ticket or dispute email. To export the full JSON history, use the Export History button, which writes `~/Desktop/battery_guardian_export.json`.
+    4. **Arrange a battery replacement** from an authorised Apple service provider or a verified independent repair shop with genuine Apple parts.
+
+    <Warning>
+      A SPOOFED battery may report 100% health while concealing actual cell degradation. Do not rely on macOS battery health indicators if Battery Guardian returns a SPOOFED verdict.
+    </Warning>
+  </Accordion>
+
+</AccordionGroup>

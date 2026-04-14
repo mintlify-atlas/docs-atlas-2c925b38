@@ -1,0 +1,95 @@
+---
+title: "Check 5: Clock Integrity — dual time counter cross-check"
+description: "Cross-checks TemperatureSamples and TotalOperatingTime to expose hidden battery age — two independent clocks measuring the same elapsed time must agree."
+---
+
+Clock Integrity is Battery Guardian's highest-confidence check alongside the Calibration Paradox. It exploits a fundamental property of the TI chip architecture: time is measured by two completely independent mechanisms, and they must agree. If they disagree significantly, one has been tampered with.
+
+This check contributes **50 points** toward the forensic score — the highest of any single check.
+
+## What it checks
+
+The bq40z651 maintains two separate time-related registers:
+
+- **`TemperatureSamples`** — a counter that increments each time the chip records a temperature measurement, approximately every 225 seconds
+- **`TotalOperatingTime`** — a direct hour counter that increments continuously while the system is powered on
+
+Both measure the same underlying quantity — elapsed operating time — through completely different mechanisms. On genuine hardware they agree closely. When one is reset to conceal battery age, the mismatch exposes the tampering.
+
+```python
+ts = data.get("TemperatureSamples")
+ot = data.get("TotalOperatingTime")
+if ts and ot and ot > 0:
+    if ts < 500:
+        log.append({"title": "Clock Integrity: Skipped",
+            "desc": "Battery is too new for this check — insufficient temperature "
+                    "samples accumulated.",
+            "status": "warning"})
+    else:
+        implied = ts * 225 / 3600   # sample count → equivalent hours
+        discrepancy_pct = abs(implied - ot) / max(implied, ot) * 100
+        if discrepancy_pct < 5:
+            log.append({"title": "Clock Integrity: Verified", ...})
+        elif discrepancy_pct >= 20:
+            log.append({"title": "Clock Integrity: Tampered", ...})
+            score += SCORE_CLOCK_INTEGRITY
+        else:
+            log.append({"title": "Clock Integrity: Minor Variance", ...})
+```
+
+## The formula
+
+The implied hour count from `TemperatureSamples` is calculated as:
+
+```
+implied_hours = TemperatureSamples × 225 / 3600
+```
+
+This converts the sample count to hours using the ~225-second sample interval. The result is compared against `TotalOperatingTime` (already in hours) to compute the discrepancy percentage.
+
+## Real-world calibration
+
+This formula has been validated against genuine hardware. On an M4 MacBook Pro running normal workloads, the two independent counters agreed to within **0.005%** — essentially perfect agreement. This is the expected baseline for genuine hardware.
+
+A discrepancy of 20% or more means one counter has been deliberately altered. At that threshold, the hidden duration is significant: a 20% discrepancy on a battery claimed to have 500 hours of use means approximately 100 hours of operation have been concealed.
+
+<Note>
+The 0.005% real-world measurement is from a verified M4 MacBook Pro, documented in the README. This gives a concrete baseline for what "normal agreement" looks like on genuine hardware.
+</Note>
+
+## Thresholds
+
+| Discrepancy | Result |
+|-------------|--------|
+| < 5%        | Pass — counters verified, genuine operation confirmed |
+| 5–20%       | Warning — minor variance, within tolerance for normal chip operation |
+| ≥ 20%       | **Fail** — tampering detected, +50 pts |
+
+The check is skipped entirely when `TemperatureSamples < 500` (approximately 31 hours of accumulated samples). This prevents false results on brand-new batteries that have not yet built up enough sample history.
+
+## UI states
+
+| Status | Title | Meaning |
+|--------|-------|---------|
+| `success` | Clock Integrity: Verified | Both counters agree within 5%; genuine operation confirmed |
+| `warning` | Clock Integrity: Skipped | Too few samples; battery too new to evaluate |
+| `warning` | Clock Integrity: Minor Variance | 5–20% discrepancy; within acceptable tolerance |
+| `fail` | Clock Integrity: Tampered | ≥20% discrepancy; hidden usage detected |
+
+When tampering is detected, the UI shows all three values: the real implied duration (from the larger counter), the claimed duration (from the tampered counter), and the estimated hidden days of usage.
+
+## Why spoofers miss this
+
+A battery counterfeiter resetting `TotalOperatingTime` to hide battery age faces a problem they often do not know exists: `TemperatureSamples` is a separate register at a different DataFlash address, with a different purpose, and is not commonly documented in the surface-level resources spoofers use.
+
+Resetting `TotalOperatingTime` to zero while `TemperatureSamples` remains at 50,000 (implying ~3,125 hours of operation) creates an irreconcilable contradiction between two independent clocks measuring the same elapsed time.
+
+<Warning>
+A ≥20% discrepancy between these two counters cannot occur through normal hardware behavior, firmware bugs, or temperature drift. It requires deliberate modification of at least one register.
+</Warning>
+
+## TI reference
+
+**bq40z651 Technical Reference Manual, §6.1 — Gas Gauge Time Registers**
+
+This section defines both `TemperatureSamples` and `TotalOperatingTime`, their respective update intervals, and their relationship to operating time measurement in the gas gauge architecture.

@@ -1,0 +1,101 @@
+---
+title: "Check 8: Frozen Clock — TotalOperatingTime advancement"
+description: "Detects frozen firmware counters by comparing TotalOperatingTime across two scans 30+ hours apart — genuine TI chips always increment this counter when on."
+---
+
+The Frozen Clock check is the only Battery Guardian forensic test that requires two scans. It detects a specific class of spoofed firmware where the `TotalOperatingTime` counter does not advance at all — the chip reports the same hour count on every scan, regardless of how much time has passed.
+
+This check contributes **40 points** toward the forensic score.
+
+<Note>
+This check is silent on the first scan. It requires two scans taken at least 30 hours apart to produce a result. To automate this, see [Scheduling automated scans](/guides/automation).
+</Note>
+
+## What it checks
+
+`TotalOperatingTime` is the TI chip's cumulative hour counter. It increments continuously whenever the system is powered on. Between two scans, if this value has not changed — and the scans were taken more than 30 hours apart — the counter is frozen.
+
+Battery Guardian's `compute_trends()` function compares the current scan's `TotalOperatingTime` against the most recent saved scan to determine whether the clock is advancing:
+
+```python
+trends = compute_trends(data, last_scan)
+if trends.get("op_time") == "frozen":
+    log.insert(-1, {"title": "Frozen Clock: Detected",
+        "desc": "TotalOperatingTime has not changed since the last scan, which "
+                "was taken 30+ hours ago. A genuine TI chip increments this "
+                "counter continuously whenever the system is on — a frozen "
+                "counter means the firmware is disabled or spoofed.",
+        "status": "fail"})
+    score += SCORE_FROZEN_CLOCK
+elif last_scan is None:
+    log.insert(-1, {"title": "Frozen Clock: No Baseline Yet",
+        "desc": "This is the first recorded scan — no previous data to compare "
+                "against. Run a second scan after 30+ hours to enable time-based "
+                "clock verification.",
+        "status": "warning"})
+else:
+    log.insert(-1, {"title": "Frozen Clock: Not Detected",
+        "desc": "TotalOperatingTime is advancing normally between scans. The "
+                "chip's internal hour counter is active and incrementing as "
+                "expected on genuine hardware.",
+        "status": "success"})
+```
+
+## The physics
+
+On genuine TI hardware, `TotalOperatingTime` is maintained by dedicated counter circuitry inside the gas gauge IC. The chip increments this register on its own internal clock, independent of the host CPU or operating system. It does not require macOS to be running — it runs whenever the battery management system has power.
+
+Spoofed firmware implementations often implement `TotalOperatingTime` as a static value — either hardcoded in flash, or simply never updated. Since this register is not polled frequently by macOS diagnostics tools, counterfeiters often do not bother implementing the counter at all.
+
+A chip that returns the same `TotalOperatingTime` value two days in a row, while a Mac has been actively used between those scans, is not a genuine TI gas gauge.
+
+## The 30-hour threshold
+
+The check only fires when the two scans are 30+ hours apart. This threshold is set above the confirmed 24-hour chip update cycle to avoid false positives from two scenarios:
+
+1. **Mac powered off between scans** — if the machine was off for the entire period between scans, a genuine chip would also not advance its counter (it only counts operating time, not wall-clock time)
+2. **Short scan intervals** — at short intervals, a single missed update could produce a false zero-delta
+
+At 30+ hours, a genuine chip that saw any non-trivial usage between scans will have accumulated at least a few hours of additional operating time.
+
+<Tip>
+Schedule daily automated scans to build a consistent scan history. Once you have 30+ hours between any two consecutive scans, the Frozen Clock check will be active on every subsequent scan. See [Scheduling automated scans](/guides/automation).
+</Tip>
+
+## States and transitions
+
+| Condition | Result | Points |
+|-----------|--------|--------|
+| No previous scan | Warning — no baseline | 0 |
+| Previous scan < 30h ago | Check deferred to next scan | 0 |
+| Previous scan ≥ 30h ago, `TotalOperatingTime` advanced | Pass | 0 |
+| Previous scan ≥ 30h ago, `TotalOperatingTime` unchanged | **Fail** | +40 |
+
+## UI states
+
+| Status | Title | Meaning |
+|--------|-------|---------|
+| `warning` | Frozen Clock: No Baseline Yet | First scan; run again after 30+ hours |
+| `success` | Frozen Clock: Not Detected | Counter advancing normally |
+| `fail` | Frozen Clock: Detected | Counter frozen since last scan |
+
+## Enabling this check with automation
+
+Because this check requires two scans 30+ hours apart, it is most effective when scans are scheduled automatically rather than run manually.
+
+Battery Guardian supports macOS LaunchAgent automation for exactly this purpose:
+
+```bash
+# Schedule daily scans at 20:00 for 30 days
+python3 battery_guardian_web.py --enable-automation 30
+```
+
+With daily automated scans, the Frozen Clock check becomes a continuous monitor — any day where `TotalOperatingTime` fails to advance will be flagged in the scan history.
+
+See [Scheduling automated scans](/guides/automation) for full setup instructions.
+
+## TI reference
+
+**bq40z651 Technical Reference Manual, §6.1 — Gas Gauge Time Registers**
+
+This section defines `TotalOperatingTime`, its update interval, and the hardware counter architecture that maintains it independently of the host system. The continuous-increment behavior described here is what makes a frozen counter a reliable spoofing indicator.

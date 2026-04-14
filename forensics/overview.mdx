@@ -1,0 +1,107 @@
+---
+title: "How Battery Guardian forensically detects spoofed batteries"
+description: "Battery Guardian audits Texas Instruments SBS chip registers using physics invariants that counterfeit firmware cannot fake without contradicting itself."
+---
+
+Battery Guardian does not simply read and display the data your battery reports — it audits that data against invariants derived from the Texas Instruments firmware specification. A spoofed chip can fabricate individual registers, but it cannot simultaneously satisfy all the physical constraints the TI algorithm enforces across its DataFlash memory. That internal contradiction is what Battery Guardian detects.
+
+## The TI Smart Battery System chip
+
+Every MacBook battery contains a **Texas Instruments Smart Battery System (SBS) gas gauge IC**. Depending on the MacBook generation, this is typically from TI's bq40z series: the **bq40z651**, **bq40z50**, or **bq40z55**. The chip does three things that matter for forensic analysis:
+
+<Steps>
+  <Step title="Runs the Impedance Track™ algorithm">
+    The TI Impedance Track™ (IT) algorithm continuously measures and refines individual cell capacity, stored as **Qmax** — one value per cell. It runs independently for each cell, meaning genuine hardware always produces natural cell-to-cell variance over time. Qmax is not a static value; it is a continuously updated physical measurement.
+  </Step>
+  <Step title="Maintains DataFlash memory">
+    The chip stores a persistent record in non-volatile DataFlash memory: calibration history, charge cycle counts, cumulative time counters, per-cell depth-of-discharge measurements, and write counts. This record accumulates continuously and cannot be arbitrarily reset without leaving detectable traces.
+  </Step>
+  <Step title="Exposes registers via SMBus to macOS">
+    The chip communicates over SMBus to the host. macOS reads these registers through IOKit and surfaces them in the `ioreg` device tree under `AppleSmartBattery`. Battery Guardian reads the same registers Apple's own diagnostics use — no kernel extensions or elevated privileges required.
+  </Step>
+</Steps>
+
+## Reading the chip via ioreg
+
+Battery Guardian captures a single snapshot of all battery registers with one command:
+
+```bash
+ioreg -l -w0 -r -c AppleSmartBattery
+```
+
+The scan completes in approximately one second. All eight forensic checks operate on this single snapshot — there is no polling loop or timed sampling.
+
+<Note>
+  This is the same data source used by CoconutBattery, iStatMenus, and Apple System Information. The difference is that Battery Guardian audits the data rather than displaying it.
+</Note>
+
+## Key registers Battery Guardian reads
+
+The forensic engine parses the following registers from the `ioreg` output:
+
+| Register | Type | Description |
+|---|---|---|
+| `CycleCount` | Integer | Total charge cycles completed |
+| `CycleCountLastQmax` | Integer | Cycle number at which last Qmax calibration occurred |
+| `Qmax` | Array (3 values) | Per-cell chemical capacity in mAh, refined by IT algorithm |
+| `TotalOperatingTime` | Integer | Cumulative hours since first activation |
+| `TemperatureSamples` | Integer | Number of temperature samples taken (independent time measure) |
+| `DOD0` | Array (3 values) | Per-cell depth of discharge at last calibration |
+| `DataFlashWriteCount` | Integer | Number of times calibration data was written to DataFlash |
+| `MaximumPackVoltage` | Integer | Highest pack voltage ever recorded (mV) |
+| `AppleRawMaxCapacity` | Integer | Full charge capacity (FCC) in mAh |
+| `DesignCapacity` | Integer | Rated capacity from factory in mAh |
+| `PermanentFailureStatus` | Integer | Hardware fault flags |
+
+## Why spoofed chips contradict themselves
+
+Counterfeit battery chips are programmed to report favorable values — 100% health, low cycle counts, factory-fresh calibration data. But the TI DataFlash architecture stores these values across many independent registers that are each derived through separate physical processes:
+
+- `TotalOperatingTime` and `TemperatureSamples` both measure elapsed time, but through completely independent hardware mechanisms
+- `CycleCountLastQmax` records when calibration happened; `CycleCount` records the present cycle number — these have a strict ordering constraint
+- `Qmax` values for each cell are refined independently; after enough cycles they will always diverge from each other and from `DesignCapacity`
+- `DOD0` records how much capacity was actually extracted during calibration — a value that no genuine discharge can replicate exactly against the rated spec
+
+A spoofer who resets `TotalOperatingTime` to hide battery age rarely knows to also adjust `TemperatureSamples`. A spoofer who sets `Qmax = DesignCapacity` to claim 100% health leaves `DataFlashWriteCount` at zero. Each register is a thread, and pulling one unravels others.
+
+## The forensic approach: auditing TI invariants
+
+Battery Guardian runs eight independent checks, each grounded in a physical or mathematical invariant from the TI bq40z651 specification:
+
+<CardGroup cols={2}>
+  <Card title="Physics invariants" icon="atom">
+    Checks that verify the chip's data obeys laws of electrochemistry — cell variance, internal resistance accumulation, calibration discharge limits.
+  </Card>
+  <Card title="Timeline invariants" icon="clock">
+    Checks that verify time-ordered constraints — calibration must precede current cycle count, time counters must agree, operating time must advance.
+  </Card>
+  <Card title="Hardware origin checks" icon="microchip">
+    Checks that verify the chip has physically operated inside a 3-cell MacBook pack — using the lifetime maximum pack voltage record.
+  </Card>
+  <Card title="DataFlash consistency" icon="database">
+    Checks that verify the chip's non-volatile calibration history is consistent with its reported usage — write counts, Qmax evolution, DOD0 records.
+  </Card>
+</CardGroup>
+
+Each check contributes a weighted penalty score if it fails. The verdict thresholds are:
+
+- **score ≥ 40** → `SPOOFED`
+- **score > 0** → `SUSPICIOUS`
+- **score = 0** → `GENUINE`
+
+A single high-confidence check — like Clock Integrity or Calibration Timeline Paradox — carries 50 points and is sufficient on its own to render a `SPOOFED` verdict.
+
+<Tip>
+  Battery Guardian's checks have been validated on genuine hardware across multiple MacBook generations. On a real M4 MacBook Pro, the Clock Integrity check measured a 0.005% discrepancy between the two time counters.
+</Tip>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Forensic scoring model" icon="scale-balanced" href="/forensics/scoring-model">
+    All 8 checks, their point values, verdict thresholds, and the composite health score.
+  </Card>
+  <Card title="TI chip register reference" icon="book" href="/forensics/ti-chip-reference">
+    Full reference for every register Battery Guardian reads and its forensic significance.
+  </Card>
+</CardGroup>

@@ -1,0 +1,170 @@
+---
+title: "Battery Guardian forensic scoring model and verdicts"
+description: "Battery Guardian uses a weighted penalty system across 8 checks. A score of 40 or higher renders a SPOOFED verdict; any positive score is SUSPICIOUS."
+---
+
+Battery Guardian produces a verdict by accumulating a **forensic penalty score** across eight independent checks. Each check that fails adds a fixed number of points. The checks are not equal — they are weighted by the confidence that a given signal is exclusively produced by spoofed hardware and cannot appear on genuine batteries under normal use.
+
+## Verdict thresholds
+
+The scoring model uses three verdict levels, defined in `bg_config.py`:
+
+```python
+SCORE_THRESHOLD_SPOOFED = 40  # scores >= 40 → SPOOFED
+                               # scores  > 0  → SUSPICIOUS
+                               # score  == 0  → GENUINE
+```
+
+<Tabs>
+  <Tab title="SPOOFED">
+    The battery's chip data contains at least one signal that is physically or mathematically impossible on genuine hardware, or a combination of signals that cannot coexist without tampering.
+
+    **Threshold:** total score ≥ 40
+
+    A single high-confidence check (worth ≥ 40 pts) is sufficient to reach this verdict on its own. Do not use this battery.
+  </Tab>
+  <Tab title="SUSPICIOUS">
+    One or more checks raised a concern that does not individually meet the SPOOFED threshold. This may indicate a new or uncalibrated battery, a partially spoofed chip, or an unusual but not impossible hardware state.
+
+    **Threshold:** total score > 0 and < 40
+
+    Re-scan after additional usage to accumulate more calibration data. Consider professional verification.
+  </Tab>
+  <Tab title="GENUINE">
+    All eight checks passed. The chip's DataFlash record is internally consistent with the TI Impedance Track™ specification and shows no signs of tampering.
+
+    **Threshold:** score = 0
+  </Tab>
+</Tabs>
+
+## The 8 forensic checks
+
+Each check targets a different invariant in the TI bq40z651 DataFlash architecture. The table below lists every check in order of conviction strength:
+
+| Check | Points | What triggers it |
+|---|---|---|
+| Clock Integrity | 50 | `TotalOperatingTime` and `TemperatureSamples`-derived hours disagree by ≥ 20% |
+| Calibration Paradox | 50 | `CycleCountLastQmax` > `CycleCount` (calibration from the future) |
+| Zero Entropy | 40 | All three `Qmax` cell values are identical after 5+ cycles |
+| Frozen Clock | 40 | `TotalOperatingTime` unchanged between scans taken 30+ hours apart |
+| Lazy Cloning | 30 | `Qmax[0]` exactly equals `DesignCapacity` after 5+ cycles |
+| DOD0 Tampering | 30 | `DOD0` calibration record equals `DesignCapacity`, or all three cells identical |
+| Chip Origin | 30 | `MaximumPackVoltage` < 9,000 mV (never operated in a 3-cell pack) |
+| Internal Resistance | 25 | Gap between `Qmax` and FCC is < 1% of design capacity after 30+ cycles |
+
+### Clock Integrity — 50 pts
+
+The bq40z651 samples temperature every ~225 seconds, incrementing `TemperatureSamples` independently of `TotalOperatingTime`. Both counters measure elapsed time through completely different hardware mechanisms. On a genuine M4 MacBook Pro, they agree to within 0.005%.
+
+A spoofer who resets `TotalOperatingTime` to conceal battery age rarely knows to also reset `TemperatureSamples`. A ≥ 20% discrepancy between the two counters means one has been tampered with, and the true elapsed time is whichever counter reads higher.
+
+**Reference:** TI bq40z651 TRM §6.1 — Gas Gauge Time Registers
+
+### Calibration Paradox — 50 pts
+
+`CycleCountLastQmax` records the cycle number at which the most recent Qmax calibration occurred. This value can never legally exceed `CycleCount` — a calibration cannot happen in the future. If `CycleCountLastQmax > CycleCount`, the cycle counter was reset after a calibration event had already been recorded.
+
+This is a binary, deterministic signal. There is no benign explanation for a calibration recorded at a higher cycle number than the battery currently claims to have.
+
+**Reference:** TI bq40z651 TRM §5.3.2 — CycleCount Registers
+
+### Zero Entropy — 40 pts
+
+The IT algorithm maintains a separate Qmax value for each of the three battery cells and refines them independently through calibration cycles. Physical lithium cells always accumulate slight chemistry and capacity differences from the very first use. After 5+ cycles, genuine cells always produce measurable Qmax variance.
+
+If all three values are identical, the data was not measured by the IT algorithm — it was hardcoded by overwriting the DataFlash registers directly.
+
+**Reference:** TI bq40z651 TRM §5.3 — Qmax and Impedance Track™
+
+### Frozen Clock — 40 pts
+
+`TotalOperatingTime` is a cumulative hour counter the chip increments continuously whenever the system is powered on. If it has not changed between two scans taken at least 30 hours apart, the counter is frozen.
+
+<Note>
+  The 30-hour threshold is deliberately set above the chip's confirmed 24-hour update cycle to eliminate false positives from Macs that were powered off between scans. This check requires two saved scans and produces no output on the first scan.
+</Note>
+
+**Reference:** TI bq40z651 TRM §6.1 — Gas Gauge Time Registers
+
+### Lazy Cloning — 30 pts
+
+The most common battery spoof sets `Qmax` back to `DesignCapacity` to permanently report 100% health. After 5+ calibration cycles, the IT algorithm will always have refined Qmax below the factory rated value — real cells never maintain exactly rated capacity due to manufacturing variance and early capacity fade. An exact match to `DesignCapacity` is the signature of this lazy clone pattern.
+
+**Reference:** TI bq40z651 TRM §5.3.1 — Qmax Initialisation
+
+### DOD0 Tampering — 30 pts
+
+`DOD0` records the depth of discharge at the most recent calibration — how many mAh were extracted from each cell during the last calibration run. No real calibration ever discharges exactly to the rated design capacity. If `DOD0 == DesignCapacity`, the calibration record was fabricated.
+
+Additional sub-checks detect the Intel/bq20z451-specific pattern where `DOD0 = 16384` (100% discharged in TI internal units) with `DataFlashWriteCount = 0` — a freshly reset or replaced BMS chip.
+
+**Reference:** TI SLUU276 §5.4 — DOD0 Calibration
+
+### Chip Origin — 30 pts
+
+`MaximumPackVoltage` records the highest pack voltage ever seen in the chip's lifetime. The TI Cell Under Voltage (CUV) protection floor for a single cell is 3,000 mV, giving a minimum lifetime peak of **9,000 mV** for a genuine 3-cell MacBook pack.
+
+A value below 9,000 mV means this chip has never operated inside a valid 3-cell stack. It originated from a 2-cell device — a phone or tablet — and was reprogrammed to impersonate a MacBook battery IC.
+
+**Reference:** TI SLUU276 p.101 — CUV Protection Thresholds
+
+### Internal Resistance — 25 pts
+
+`Qmax` measures chemical storage capacity (what the cells can hold). `AppleRawMaxCapacity` (FCC) measures usable capacity delivered under load. As a battery ages, internal resistance causes energy to be lost as heat during discharge — FCC falls progressively below Qmax.
+
+After 30+ cycles (~1 month of use), this gap is never less than ~1% of design capacity on genuine hardware. A gap below 1% at high cycle counts means both values likely share the same hardcoded source.
+
+**Reference:** TI SLUU276 §4.2 — Impedance Track™ Algorithm
+
+## The composite health score
+
+In addition to the forensic verdict, Battery Guardian computes a **composite health score** (0–100) for display in the ring chart. This score is not the same as raw battery health percentage — it reflects both authenticity and physical condition.
+
+```python
+# From bg_analysis.py — compute_health_score()
+score = 100
+
+# Forensic penalty — capped at 80 to preserve physical degradation signal
+score -= min(scan_score, 80)
+
+# Capacity fade penalty — linear below 80% health
+if health_pct < 80:
+    score -= int((80 - health_pct) * 0.5)
+
+# Cycle aging penalty — only at very high cycle counts
+if cycles > 1000:
+    score -= min(int((cycles - 1000) / 50), 15)
+elif cycles > 500:
+    score -= min(int((cycles - 500) / 100), 5)
+```
+
+<Info>
+  The forensic penalty is capped at 80 points so that physical degradation signals (capacity fade, cycle aging) remain visible in the health score even for batteries confirmed as spoofed.
+</Info>
+
+The three components:
+
+| Component | Maximum deduction | Trigger condition |
+|---|---|---|
+| Forensic penalty | 80 pts | Failed forensic checks |
+| Capacity fade | Proportional | FCC health below 80% |
+| Cycle aging | 15 pts | Cycle count above 1,000 |
+
+## Why a single check can decide the verdict
+
+The `SCORE_THRESHOLD_SPOOFED = 40` constant is intentionally set equal to the lowest single-check weight that represents a deterministic, binary forensic signal. Clock Integrity (50 pts) and Calibration Paradox (50 pts) both represent conditions that are mathematically impossible on genuine hardware — not merely unlikely, but impossible. A single one of these failures is more than sufficient evidence for a `SPOOFED` verdict.
+
+<Warning>
+  A `GENUINE` verdict means the chip's DataFlash record is internally consistent with TI specifications. It does not guarantee the physical cells are safe or undamaged. Always replace batteries showing significant capacity fade regardless of forensic verdict.
+</Warning>
+
+## Related pages
+
+<CardGroup cols={2}>
+  <Card title="How Battery Guardian detects spoofed batteries" icon="magnifying-glass" href="/forensics/overview">
+    The forensic approach and how macOS exposes chip data via ioreg.
+  </Card>
+  <Card title="TI chip register reference" icon="book" href="/forensics/ti-chip-reference">
+    Every register Battery Guardian reads, its type, and its forensic significance.
+  </Card>
+</CardGroup>

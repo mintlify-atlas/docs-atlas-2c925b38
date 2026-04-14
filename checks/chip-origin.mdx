@@ -1,0 +1,104 @@
+---
+title: "Check 7: Chip Origin — lifetime pack voltage history"
+description: "Detects BMS chips transplanted from 2-cell devices using the chip's lifetime peak voltage record — a DataFlash value spoofers cannot retroactively alter."
+---
+
+The Chip Origin check reads a register that no spoofer can retroactively modify: the highest pack voltage this chip has ever seen in its entire lifetime. If that number is below what a 3-cell MacBook pack can physically produce, the chip did not come from a MacBook.
+
+This check contributes **30 points** toward the forensic score.
+
+## What it checks
+
+`MaximumPackVoltage` is a non-decreasing historical maximum register maintained by the chip. It records the highest pack voltage ever observed since the chip was first activated. This check compares that value against the minimum voltage floor for a genuine 3-cell MacBook battery pack:
+
+```python
+mpv = data.get("MaximumPackVoltage")
+if mpv is not None:
+    if mpv < 9000:
+        log.append({"title": "Chip Origin: Wrong Device",
+            "desc": f"Lifetime peak voltage is {mpv}mV. The TI CUV protection "
+                    f"floor for a 3-cell MacBook pack is 9,000mV (3,000mV × 3 "
+                    f"cells) — this battery has never operated within a valid "
+                    f"3-cell stack. The chip likely originated from a 2-cell "
+                    f"device ({mpv}mV ÷ 2 = {mpv//2}mV/cell).",
+            "status": "fail"})
+        score += SCORE_CHIP_ORIGIN
+    elif mpv >= 12000:
+        log.append({"title": "Chip Origin: Consistent",
+            "desc": f"Lifetime peak voltage is {mpv}mV. All 3 cells have operated "
+                    f"above the TI CUV floor (9,000mV minimum for a 3-cell pack), "
+                    f"confirming this chip has always lived inside genuine 3-cell "
+                    f"MacBook hardware.",
+            "status": "success"})
+    # 9,000–12,000 mV: ambiguous — no verdict
+```
+
+## The physics
+
+### TI Cell Under Voltage (CUV) floor
+
+The TI bq40z651 includes a Cell Under Voltage protection circuit. When any cell drops below the CUV threshold (3,000 mV per cell, per TI SLUU276), the chip cuts off discharge to protect the cells from over-discharge damage.
+
+For a 3-cell series-connected pack:
+
+```
+Minimum pack voltage = CUV threshold × cell count
+                     = 3,000 mV × 3 cells
+                     = 9,000 mV
+```
+
+A genuine MacBook battery cannot operate below 9,000 mV for any sustained period — the chip will shut it down. Therefore, any chip that has ever powered a 3-cell MacBook pack must have a `MaximumPackVoltage` well above 9,000 mV.
+
+A chip that shows `MaximumPackVoltage < 9,000 mV` has never been connected to a 3-cell stack.
+
+### What the low voltage means
+
+A `MaximumPackVoltage` below 9,000 mV is consistent with a 2-cell device:
+
+```
+2-cell peak ≈ 8,400 mV (2 × 4,200 mV full charge)
+```
+
+This matches the voltage profile of an iPhone or iPad battery pack. A chip taken from such a device, reprogrammed to report MacBook-compatible values, and installed in a counterfeit MacBook battery cannot retroactively increase its lifetime peak voltage. The historical maximum is already set, and it is too low.
+
+## Verdict thresholds
+
+| `MaximumPackVoltage` | Verdict |
+|----------------------|---------|
+| < 9,000 mV           | **Fail** — chip originated from a 2-cell device, +30 pts |
+| 9,000–12,000 mV      | No verdict — ambiguous zone |
+| ≥ 12,000 mV          | Pass — confirmed 3-cell origin |
+
+### The ambiguous zone
+
+Voltages between 9,000 mV and 12,000 mV are intentionally excluded from verdicts. A new MacBook battery that has only been charged conservatively, or a battery being tested at low state of charge, might not yet have reached a peak voltage above 12,000 mV. Rather than risk a false positive, Battery Guardian issues no verdict for this range.
+
+<Info>
+The 12,000 mV confirmation threshold represents approximately 4,000 mV per cell at full charge — well within the normal 4.2–4.35 V range for modern lithium-ion MacBook cells.
+</Info>
+
+## UI states
+
+| Status | Title | Meaning |
+|--------|-------|---------|
+| `success` | Chip Origin: Consistent | Peak voltage confirms 3-cell MacBook origin |
+| `fail` | Chip Origin: Wrong Device | Peak voltage too low for 3-cell pack; chip from 2-cell device |
+| *(none)* | *(no entry)* | Ambiguous range; no verdict issued |
+
+When a wrong-device result is detected, the UI also displays the implied per-cell voltage from the 2-cell calculation, making it easy to see what type of device the chip likely came from.
+
+## Why this technique works
+
+`MaximumPackVoltage` is a write-once-upward register — the chip only updates it when a new maximum is reached. There is no legitimate command to reset it to a lower value without physically clearing the entire DataFlash (which would also wipe calibration history, cycle counts, and all other forensic data, triggering multiple other checks).
+
+A transplanted chip's lifetime voltage history is locked in. No amount of DataFlash patching can make a chip that has only ever seen 8,400 mV claim a 3-cell history.
+
+<Warning>
+If this check fails, the chip is not just misconfigured — it is physically the wrong component for the device. The cells may also be mismatched, mislabeled, or counterfeit.
+</Warning>
+
+## TI reference
+
+**SLUU276 — Impedance Track Technology, p.101 — CUV Protection Thresholds**
+
+This page defines the Cell Under Voltage protection floor, the per-cell minimum voltage, and how the chip responds when a cell drops below this threshold. The 3,000 mV/cell floor is used to derive the 9,000 mV minimum pack voltage for this check.

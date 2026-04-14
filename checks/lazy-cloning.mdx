@@ -1,0 +1,88 @@
+---
+title: "Check 3: Lazy Cloning — Qmax equals DesignCapacity"
+description: "Identifies the most common DataFlash spoof pattern: setting Qmax to exactly match rated capacity to permanently report 100% battery health."
+---
+
+Lazy Cloning is the most widespread battery fraud technique in the MacBook aftermarket. A counterfeiter sets `Qmax[0]` to equal `DesignCapacity` — a single write that makes the chip report perfect health indefinitely, regardless of the actual condition of the cells.
+
+This check contributes **30 points** toward the forensic score.
+
+## What it checks
+
+`Qmax[0]` is the IT algorithm's running estimate of Cell 0's chemical capacity. After the chip has been through 5 or more calibration cycles, this value should be measurably less than `DesignCapacity`. An exact match means the value has not been naturally refined — it was set.
+
+```python
+if "Qmax" in data and "DesignCapacity" in data:
+    if data["Qmax"][0] == data["DesignCapacity"] and cycles > 5:
+        log.append({"title": "Firmware Hack: Lazy Cloning",
+            "desc": f"Qmax ({data['Qmax'][0]}mAh) exactly matches Design Capacity "
+                    f"({data['DesignCapacity']}mAh). After {cycles} cycles the IT "
+                    f"algorithm should have refined this value below the rated spec. "
+                    f"Setting Qmax = DesignCapacity is the most common hack to fake "
+                    f"100% battery health.",
+            "status": "fail"})
+        score += SCORE_LAZY_CLONE
+    elif cycles > 5:
+        log.append({"title": "Lazy Clone: Not Detected",
+            "desc": f"Qmax ({data['Qmax'][0]}mAh) is distinct from Design Capacity "
+                    f"({data['DesignCapacity']}mAh). No DataFlash override detected — "
+                    f"this value has been naturally refined by the TI calibration "
+                    f"algorithm over {cycles} cycles.",
+            "status": "success"})
+```
+
+## The physics
+
+`DesignCapacity` is the rated nominal capacity of the battery pack, set at the factory and fixed forever. It is the theoretical maximum — what the pack would deliver under ideal laboratory conditions with brand-new cells.
+
+`Qmax[0]` starts close to `DesignCapacity` at the factory but begins to diverge immediately once the IT algorithm starts running. By the end of the first calibration cycle, it is already slightly lower. By 5 cycles, the divergence is measurable and permanent.
+
+This divergence happens for two reasons:
+
+1. **Manufacturing variance** — real cells never perfectly match their rated spec; they are always slightly above or below
+2. **Capacity fade** — every discharge-charge cycle causes irreversible electrochemical changes that reduce total capacity
+
+After 5+ cycles, `Qmax[0] == DesignCapacity` is not a state the IT algorithm can reach naturally. The only way to get there is to write it directly into the DataFlash registers.
+
+<Warning>
+`Qmax[0] == DesignCapacity` after 5+ cycles is a deterministic indicator of DataFlash manipulation. There is no benign hardware condition that produces this state.
+</Warning>
+
+## Why this is the most common spoof
+
+Setting Qmax to DesignCapacity requires:
+
+1. A compatible SMBus programmer (widely available)
+2. Knowledge of a single DataFlash address
+3. One write operation
+
+The result is a battery that reports 100% health indefinitely — `AppleRawMaxCapacity / DesignCapacity = 1.0` — with no apparent anomaly visible to standard tools like CoconutBattery or the macOS system profiler.
+
+What a spoofer cannot control is what the IT algorithm does over subsequent cycles: it begins refining the value downward based on real measurements. This is why many spoofed batteries are re-flashed periodically, and why a freshly re-flashed battery may appear to pass superficial inspection.
+
+## Cycle count threshold
+
+The check only fires after 5 cycles to avoid flagging fresh batteries at factory defaults.
+
+| Cycle count | Qmax vs DesignCapacity | Result |
+|-------------|------------------------|--------|
+| ≤ 5         | Any                    | Check skipped — factory defaults are valid |
+| > 5         | Qmax[0] ≠ DesignCapacity | Pass — natural IT refinement confirmed |
+| > 5         | Qmax[0] = DesignCapacity | **Fail** — lazy clone pattern, +30 pts |
+
+## UI states
+
+| Status | Title | Meaning |
+|--------|-------|---------|
+| `success` | Lazy Clone: Not Detected | Qmax distinct from DesignCapacity; IT refinement is real |
+| `fail` | Firmware Hack: Lazy Cloning | Qmax exactly matches rated spec after 5+ cycles |
+
+<Tip>
+This check pairs directly with Check 1 (Zero Entropy). A battery that sets all three Qmax cells to DesignCapacity fails both checks — zero variance (Check 1) and Qmax equals DesignCapacity (Check 3) — adding 70 points to the score.
+</Tip>
+
+## TI reference
+
+**bq40z651 Technical Reference Manual, §5.3.1 — Qmax Initialisation**
+
+This section defines the factory initialization procedure for Qmax values, the conditions under which the IT algorithm begins refining them, and the expected divergence from rated capacity over the first calibration cycles.

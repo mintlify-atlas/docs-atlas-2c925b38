@@ -1,0 +1,92 @@
+{
+  "projectType": "general",
+  "projectName": "Battery Guardian",
+  "projectDescription": "A macOS forensic tool that detects counterfeit, reprogrammed, and spoofed MacBook batteries using 8 physics-based checks against Texas Instruments SBS chip registers.",
+  "theme": "aspen",
+  "primaryColor": "#16a34a",
+  "lightColor": "#bbf7d0",
+  "darkColor": "#14532d",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "installation",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "How It Works",
+            "pages": [
+              "forensics/overview",
+              "forensics/scoring-model",
+              "forensics/ti-chip-reference"
+            ]
+          },
+          {
+            "group": "Forensic Checks",
+            "pages": [
+              "checks/zero-entropy",
+              "checks/internal-resistance",
+              "checks/lazy-cloning",
+              "checks/dod0-calibration",
+              "checks/clock-integrity",
+              "checks/calibration-paradox",
+              "checks/chip-origin",
+              "checks/frozen-clock"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/automation",
+              "guides/history-and-trends",
+              "guides/sharing-reports",
+              "guides/running-from-source",
+              "guides/building"
+            ]
+          },
+          {
+            "group": "Reference",
+            "pages": [
+              "reference/cli",
+              "reference/configuration",
+              "reference/faq"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "8 independent physics-based forensic checks grounded in TI bq40z651 specifications",
+    "Zero-dependency runtime using only native macOS ioreg command",
+    "Instant results from a single IOKit snapshot — no timed sampling loop",
+    "Weighted penalty scoring system with GENUINE / SUSPICIOUS / SPOOFED verdicts",
+    "Monthly history trends tracking health and cycle counts over time",
+    "Battery manufacture date derived from chip's lifetime hour counter",
+    "Scheduled headless scanning via macOS LaunchAgent automation",
+    "Shareable plain-text forensic scan report for clipboard export",
+    "Native macOS window via pywebview with browser fallback",
+    "Cross-counter clock integrity check using TemperatureSamples vs TotalOperatingTime"
+  ],
+  "publicApiSurface": [
+    "perform_scan(scan_mode='full') — bg_scanner.py: main forensic scan entry point",
+    "parse_ioreg(text) — bg_analysis.py: parses ioreg stdout into typed register dict",
+    "compute_health_score(data, scan_score) — bg_analysis.py: produces 0-100 composite score",
+    "compute_trends(current_data, last_entry) — bg_analysis.py: detects trends and frozen clock",
+    "format_operating_time(hours) — bg_analysis.py: converts hours to human-readable string",
+    "install_launch_agent(days, hour, minute) — bg_automation.py: installs macOS LaunchAgent",
+    "generate_share_report() — bg_automation.py: produces plain-text shareable report",
+    "HistoryManager.save_scan(raw_text, parsed_data, health_score) — bg_history.py",
+    "HistoryManager.get_last_scan() — bg_history.py: retrieves last saved scan entry",
+    "HistoryManager.export_to_desktop() — bg_history.py: exports history JSON to Desktop",
+    "--auto CLI flag: headless scan for LaunchAgent scheduled runs",
+    "--enable-automation DAYS: installs LaunchAgent for daily scheduled scans",
+    "--no-window: opens UI in browser instead of native pywebview window"
+  ]
+}

@@ -1,0 +1,163 @@
+---
+title: "Track MacBook battery health and scan history over time"
+description: "Battery Guardian persists every scan to a local JSON log and computes trend arrows for cycle count, health, and operating time across sessions."
+---
+
+Every time Battery Guardian runs a scan — whether through the GUI, browser mode, or a headless LaunchAgent invocation — it appends the result to a persistent history log at `~/.battery_guardian_log.json`. The UI surfaces this history as trend indicators and a monthly overview, and the full log can be exported to your Desktop for archival or sharing.
+
+## History file format
+
+History is stored as a JSON array capped at 100 entries. Older entries are dropped automatically when the limit is reached. Each entry contains:
+
+| Field | Type | Description |
+|---|---|---|
+| `timestamp` | string (ISO 8601) | When the scan was run |
+| `serial` | string | Battery serial number from the TI chip |
+| `cycle_count` | integer | `CycleCount` register value at scan time |
+| `health_score` | integer | Composite 0–100 score (forensic + physical) |
+| `parsed` | object | Full typed dict of all parsed ioreg registers |
+| `raw_text_snippet` | string | First 2,000 characters of raw `ioreg` output |
+
+An individual entry looks like this:
+
+```json
+{
+  "timestamp": "2026-04-14T20:00:03.812441",
+  "serial": "F5D8M3NQPW1J",
+  "cycle_count": 142,
+  "health_score": 97,
+  "parsed": {
+    "CycleCount": 142,
+    "AppleRawMaxCapacity": 5823,
+    "DesignCapacity": 6068,
+    "TotalOperatingTime": 8741,
+    "TemperatureSamples": 139854,
+    "Serial": "F5D8M3NQPW1J"
+  },
+  "raw_text_snippet": "+-o AppleSmartBattery  <class AppleSmartBattery..."
+}
+```
+
+## Saving scans
+
+`HistoryManager.save_scan()` in `bg_history.py` is called at the end of every scan. It appends the new entry, trims to the last 100, and writes atomically using a `.tmp` file swap:
+
+```python
+@staticmethod
+def save_scan(raw_text, parsed_data, health_score):
+    history = HistoryManager.load()
+    entry = {
+        "timestamp": datetime.now().isoformat(),
+        "serial": parsed_data.get("Serial", "Unknown"),
+        "cycle_count": parsed_data.get("CycleCount", 0),
+        "health_score": health_score,
+        "parsed": parsed_data,
+        "raw_text_snippet": raw_text[:2000],
+    }
+    history.append(entry)
+    if len(history) > MAX_HISTORY:
+        history = history[-MAX_HISTORY:]
+
+    tmp_path = HistoryManager.FILE_PATH + ".tmp"
+    with open(tmp_path, "w") as f:
+        json.dump(history, f, indent=2)
+    os.replace(tmp_path, HistoryManager.FILE_PATH)
+```
+
+The atomic replace ensures the log file is never partially written if the process is interrupted.
+
+## Trend arrows
+
+The UI displays trend arrows (↑ / ↓ / →) next to the cycle count, health, and operating time cards. These are computed by `compute_trends()` in `bg_analysis.py`, which compares the current scan's parsed registers against the most recent saved entry.
+
+```python
+def compute_trends(current_data, last_entry):
+    trends = {}
+    if not last_entry or "parsed" not in last_entry:
+        return trends
+
+    prev = last_entry["parsed"]
+
+    # Cycle count trend
+    curr_cycles = current_data.get("CycleCount", 0)
+    prev_cycles = prev.get("CycleCount", 0)
+    if curr_cycles > prev_cycles:
+        trends["cycles"] = "up"
+    elif curr_cycles == prev_cycles:
+        trends["cycles"] = "stable"
+
+    # Battery health trend (AppleRawMaxCapacity)
+    curr_max = current_data.get("AppleRawMaxCapacity", 0)
+    prev_max = prev.get("AppleRawMaxCapacity", 0)
+    if curr_max > 0 and prev_max > 0:
+        if curr_max < prev_max:
+            trends["health"] = "down"
+        elif curr_max > prev_max:
+            trends["health"] = "up"
+        else:
+            trends["health"] = "stable"
+
+    # TotalOperatingTime — also drives the Frozen Clock check
+    curr_op = current_data.get("TotalOperatingTime", 0)
+    prev_op = prev.get("TotalOperatingTime", 0)
+    if curr_op > prev_op:
+        trends["op_time"] = "up"
+    elif curr_op == prev_op:
+        try:
+            prev_time = datetime.fromisoformat(last_entry.get("timestamp", ""))
+            if (datetime.now() - prev_time).total_seconds() > 108000:  # 30 hours
+                trends["op_time"] = "frozen"
+            else:
+                trends["op_time"] = "stable"
+        except Exception:
+            trends["op_time"] = "stable"
+
+    return trends
+```
+
+### Trend logic summary
+
+| Metric | Condition | Arrow |
+|---|---|---|
+| Cycles | `CycleCount` increased | ↑ |
+| Cycles | `CycleCount` unchanged | → |
+| Health | `AppleRawMaxCapacity` decreased | ↓ |
+| Health | `AppleRawMaxCapacity` increased | ↑ |
+| Health | `AppleRawMaxCapacity` unchanged | → |
+| Operating time | `TotalOperatingTime` increased | ↑ |
+| Operating time | unchanged AND last scan >30 hours ago | ⏸ frozen |
+| Operating time | unchanged AND last scan &lt;30 hours ago | → |
+
+The `frozen` state for operating time is what triggers **Check 8 — Frozen Clock**, which carries a 40-point forensic penalty. See the [Frozen Clock check](/checks/frozen-clock) explanation for more detail.
+
+## Monthly history trends
+
+The UI includes a monthly overview panel derived from the full history log. It groups entries by calendar month and shows the trajectory of health score and cycle count over time, giving you a long-term view of battery degradation or anomalies.
+
+## Battery manufacture date
+
+The `TotalOperatingTime` register stores the total cumulative hours the chip has been powered on. Battery Guardian derives an approximate battery manufacture date from this value by subtracting the operating hours from the current time:
+
+```python
+from datetime import datetime, timedelta
+
+raw_hrs = parsed_data.get("TotalOperatingTime", 0)
+manufacture_date = datetime.now() - timedelta(hours=raw_hrs)
+```
+
+This is displayed in the UI as an estimated manufacture date. It is an approximation — the chip only counts powered-on time, so a battery that spent months in warehouse storage will show a more recent apparent manufacture date than its physical production date. The value is most useful for detecting implausibly young manufacture dates on a battery claimed to be new.
+
+## Exporting history
+
+To export the full history log to your Desktop:
+
+```python
+from bg_history import HistoryManager
+
+success, path = HistoryManager.export_to_desktop()
+# Writes to ~/Desktop/battery_guardian_export.json
+```
+
+You can also trigger this from the UI using the **Export History** button. The exported file is a JSON array of all stored entries in the same format as `~/.battery_guardian_log.json`.
+
+The export is useful for sharing with a repair shop, attaching to a GitHub issue, or archiving before wiping the log.

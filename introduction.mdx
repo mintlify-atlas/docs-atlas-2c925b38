@@ -1,0 +1,81 @@
+---
+title: "Battery Guardian: MacBook battery forensics overview"
+description: "Battery Guardian audits the TI Smart Battery System chip in your MacBook using 8 physics-based forensic checks to detect counterfeit and spoofed batteries."
+---
+
+Battery Guardian is a macOS forensic tool that reads directly from the Texas Instruments Smart Battery System (SBS) chip inside your MacBook battery and applies 8 independent physics-based checks to determine whether your battery is genuine or faked. Unlike tools that simply display what the chip reports, Battery Guardian **audits** the data using invariants from the TI firmware specification that a spoofed chip cannot fake without contradicting itself.
+
+## The problem: counterfeit MacBook batteries
+
+The MacBook battery replacement market is flooded with counterfeit and reprogrammed chips. These batteries:
+
+- Report 100% health regardless of actual cell condition
+- Show falsified cycle counts
+- Clone another battery's serial number
+- Silently degrade without warning
+
+Existing tools like CoconutBattery, iStatMenus, and macOS System Information only read and display the data the chip reports. They have no way to tell you if that data is real. A counterfeit battery that has been programmed to report perfect health will look identical to a genuine one in every standard diagnostic tool.
+
+## Why existing tools are insufficient
+
+Every macOS battery diagnostic tool — including Apple's own System Information — reads from the same source: the `ioreg` command, which surfaces the data that the battery management chip chooses to report. If a chip has been reprogrammed to lie, every tool that reads from it will display the lie.
+
+Battery Guardian takes a different approach. Instead of trusting what the chip reports, it cross-references multiple internal registers to find contradictions that a spoofed chip cannot avoid creating. A spoofer who resets the cycle counter cannot also erase the calibration history that references a higher cycle number. A spoofer who hardcodes Qmax values cannot stop the Impedance Track™ algorithm from leaving physics-violating signatures.
+
+## The TI Smart Battery System chip
+
+MacBook batteries contain a **Texas Instruments Smart Battery System (SBS) gas gauge IC** — commonly from TI's bq40z series (for example, bq40z651, bq40z50, or bq40z55), depending on the MacBook generation. This chip:
+
+- Runs the **Impedance Track™ (IT) algorithm**, a proprietary cell modelling algorithm that continuously measures and refines individual cell capacity (Qmax)
+- Maintains a **DataFlash** memory containing calibration history, cycle counts, time counters, and per-cell measurements
+- Exposes all of this via **SMBus** to the host, which macOS reads through IOKit and surfaces via `ioreg`
+
+Battery Guardian reads the chip using:
+
+```bash
+ioreg -l -w0 -r -c AppleSmartBattery
+```
+
+The forensic checks are grounded in the Impedance Track™ specification and DataFlash register structure, which are consistent across TI's SBS-compliant chip family.
+
+## How Battery Guardian audits chip data
+
+Battery Guardian applies 8 independent forensic checks to a single `ioreg` snapshot. Each check exploits a specific invariant from the TI firmware specification — a relationship between registers that must hold on genuine hardware but breaks down when registers have been tampered with:
+
+| Check | Signal | Points |
+|-------|--------|--------|
+| Clock Integrity | Two independent time counters disagree ≥20% | 50 |
+| Calibration Timeline Paradox | `CycleCountLastQmax` > `CycleCount` | 50 |
+| Zero Entropy | All three cell Qmax values are identical | 40 |
+| Frozen Clock | `TotalOperatingTime` unchanged 30+ hours between scans | 40 |
+| Lazy Cloning | `Qmax[0]` exactly equals `DesignCapacity` | 30 |
+| DOD0 Calibration Tampering | Depth of Discharge equals `DesignCapacity` | 30 |
+| Chip Origin | `MaximumPackVoltage` below the 3-cell minimum (9,000 mV) | 30 |
+| Internal Resistance Gap | Qmax ≈ FCC after 30+ cycles | 25 |
+
+Each failed check adds its penalty to a cumulative score. A score of 40 or more returns a **SPOOFED** verdict — meaning a single high-confidence check is sufficient. A score above zero returns **SUSPICIOUS**. A score of zero returns **GENUINE**.
+
+For the full methodology behind each check, see the [Forensic Checks](/checks/zero-entropy) documentation.
+
+## Requirements
+
+- **macOS 10.14 Mojave or later**
+- **MacBook with a built-in battery** — not compatible with Mac Mini, iMac, Mac Pro, or Mac Studio
+- **Python 3.9 or later** — required only when running from source; the pre-built app has no dependencies
+
+## Get started
+
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/installation">
+    Download the pre-built DMG or run from source in minutes
+  </Card>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Run your first forensic scan and read the results
+  </Card>
+  <Card title="How It Works" icon="microscope" href="/forensics/overview">
+    Understand the TI chip registers and forensic methodology
+  </Card>
+  <Card title="Zero Entropy check" icon="shield-check" href="/checks/zero-entropy">
+    Start with the highest-conviction forensic check
+  </Card>
+</CardGroup>

@@ -1,80 +1,117 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+title: "Run your first Battery Guardian scan and read results"
+description: "Launch Battery Guardian, read the GENUINE/SUSPICIOUS/SPOOFED verdict and health score, and understand what each check log entry means."
 ---
 
-## Get started in three steps
+Battery Guardian runs a complete forensic scan automatically when you open it. The entire scan completes in about one second from a single `ioreg` snapshot — there is no progress bar to wait for.
 
-Get your documentation site running locally and make your first customization.
+<Note>
+  The scan reads from a single `ioreg` snapshot and completes in ~1 second. Battery Guardian does not poll or sample over time; all forensic checks operate on one point-in-time chip register dump.
+</Note>
 
-### Step 1: Set up your local environment
+## Running a scan
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+<Steps>
+  <Step title="Launch Battery Guardian">
+    Open **Battery Guardian** from your Applications folder. If this is your first launch, follow the [Gatekeeper bypass steps](/installation#bypass-gatekeeper-on-first-launch) before double-clicking.
 
-### Step 2: Deploy your changes
+    The app opens as a native macOS window and immediately begins scanning.
+  </Step>
+  <Step title="Read the verdict">
+    The most prominent element at the top of the window is the **verdict**:
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+    - **GENUINE** — all forensic checks passed; no spoofing signatures detected
+    - **SUSPICIOUS** — one or more checks raised a concern but the total score is below 40
+    - **SPOOFED** — the total penalty score is 40 or more; at least one high-confidence spoofing signal was detected
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+    A single high-confidence check — such as a Clock Integrity violation (50 pts) or a Calibration Timeline Paradox (50 pts) — is sufficient to trigger a **SPOOFED** verdict on its own.
+  </Step>
+  <Step title="Check the health score">
+    Below the verdict, Battery Guardian displays a **health score** from 0 to 100. This score combines the battery's physical capacity (Full Charge Capacity vs Design Capacity) with penalties from failed forensic checks.
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+    A battery can report 100% capacity in System Information while receiving a low health score in Battery Guardian if forensic checks indicate the reported capacity is fabricated.
+  </Step>
+  <Step title="Read the metrics cards">
+    The metrics cards show key chip register values:
 
-### Step 3: Go live
+    - **Cycle count** — the number of charge cycles the chip reports
+    - **Operating time** — total hours the chip has been powered on (`TotalOperatingTime`), which Battery Guardian uses to derive the battery manufacture date
+    - **Manufacture date** — derived from `TotalOperatingTime` by subtracting the chip's accumulated hours from today's date
+    - **Temperature** — current battery temperature in degrees Celsius
+    - **Qmax variance** — the spread between the highest and lowest cell Qmax values; non-zero variance confirms independent per-cell calibration
+    - **DataFlash write count** — cumulative calibration writes to the chip's non-volatile memory
+  </Step>
+  <Step title="Read the check log">
+    Below the metrics, the **check log** lists every forensic check Battery Guardian ran, along with its result:
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+    - **Pass** (green) — the check found no anomaly
+    - **Warning** (yellow) — the check was inconclusive, typically because the battery is new or hasn't accumulated enough usage for the check to be meaningful
+    - **Fail** (red) — the check detected a spoofing signature
+
+    Each log entry includes a title describing what was checked and a plain-English description of the finding, including the specific register values that were compared.
+
+    For example, a passing Clock Integrity entry might read:
+
+    > *TemperatureSamples (42,300 samples × 225s) and TotalOperatingTime agree within 0.01% — confirming approximately 265 days of genuine operation.*
+
+    And a failing Calibration Timeline Paradox entry might read:
+
+    > *Last Qmax calibration was recorded at cycle 847, but the battery currently claims only 12 cycles. A calibration cannot occur in the future — the cycle counter was reset after calibration.*
+  </Step>
+</Steps>
+
+## Enabling the Frozen Clock check
+
+The **Frozen Clock** check (`TotalOperatingTime` unchanged between scans) requires two scans taken at least 30 hours apart. On your first scan, Battery Guardian logs:
+
+> *This is the first recorded scan — no previous data to compare against. Run a second scan after 30+ hours to enable time-based clock verification.*
+
+To enable this check, run Battery Guardian again after using your Mac normally for 30 or more hours. Battery Guardian saves scan results to `~/.battery_guardian_log.json` and automatically compares against the most recent saved scan.
+
+For continuous monitoring, you can schedule daily background scans using the built-in LaunchAgent automation. See [Scheduling automation](/guides/automation) for setup instructions.
+
+## Sharing a report
+
+To export a plain-text forensic report — for example, to share with a repair shop or reseller — use the share button in the Battery Guardian window. The report includes all check results, register values, and the verdict.
+
+See [Sharing reports](/guides/sharing-reports) for the full export workflow and what the report contains.
+
+## Understanding the verdict thresholds
+
+Battery Guardian uses a weighted penalty system. Each failed forensic check adds points to a cumulative score:
+
+| Check | Penalty |
+|-------|---------|
+| Clock Integrity | 50 pts |
+| Calibration Timeline Paradox | 50 pts |
+| Zero Entropy | 40 pts |
+| Frozen Clock | 40 pts |
+| Lazy Cloning | 30 pts |
+| DOD0 Calibration Tampering | 30 pts |
+| Chip Origin | 30 pts |
+| Internal Resistance Gap | 25 pts |
+
+**Verdict thresholds:**
+
+- Score ≥ 40 → **SPOOFED**
+- Score > 0 → **SUSPICIOUS**  
+- Score = 0 → **GENUINE**
+
+A genuine battery verified on an M4 MacBook Pro showed a 0.005% Clock Integrity discrepancy — well within the 5% tolerance — and a score of 0.
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Forensic checks" icon="shield-check" href="/checks/zero-entropy">
+    Read the physics and TI chip references behind each check
+  </Card>
+  <Card title="Scheduling automation" icon="clock" href="/guides/automation">
+    Set up daily background scans to enable the Frozen Clock check
+  </Card>
+  <Card title="Sharing reports" icon="share" href="/guides/sharing-reports">
+    Export a plain-text forensic report for a repair shop or reseller
+  </Card>
+  <Card title="History and trends" icon="chart-line" href="/guides/history-and-trends">
+    Track battery health and cycle counts over time
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

@@ -1,0 +1,263 @@
+---
+title: "TI Smart Battery System chip registers — full reference"
+description: "Complete reference for the TI bq40z651/bq40z50/bq40z55 registers that Battery Guardian reads from macOS ioreg, with forensic significance for each field."
+---
+
+Battery Guardian reads its forensic data exclusively from the Texas Instruments Smart Battery System chip inside every MacBook battery. This page documents every register the tool reads, how it is exposed via macOS IOKit, and why it matters for detecting spoofed hardware.
+
+## The bq40z chip family
+
+MacBook batteries use chips from TI's bq40z series, with the specific model varying by MacBook generation:
+
+| Chip | Common MacBook generation | Notes |
+|---|---|---|
+| bq40z651 | Apple Silicon (M-series) | Primary reference for Battery Guardian's forensic checks |
+| bq40z55 | Intel (late models) | Compatible DataFlash register layout |
+| bq40z50 | Intel (earlier models) | Same IT algorithm, minor register differences |
+| bq20z451 | Intel (older models) | Uses DOD0 in internal counts (units differ from mAh) |
+
+All chips run the **Impedance Track™ (IT) algorithm** and expose the same core DataFlash registers via SMBus. Battery Guardian's forensic checks are validated across this entire chip family.
+
+<Note>
+  Battery Guardian reads registers from macOS IOKit via `ioreg -l -w0 -r -c AppleSmartBattery`. It does not require direct SMBus access, kernel extensions, or elevated privileges. All register values documented here are the same values Apple's own diagnostics tools read.
+</Note>
+
+## Register reference
+
+### Qmax
+
+**Type:** Array of 3 integers (mAh)  
+**IOKit key:** `Qmax`  
+**Forensic checks:** Zero Entropy, Lazy Cloning, Internal Resistance
+
+Qmax is the IT algorithm's current estimate of each cell's chemical storage capacity. The chip maintains one value per cell, refined continuously during calibration cycles. It represents what the cells can hold chemically — distinct from usable capacity, which is reduced by internal resistance losses.
+
+```
+Qmax = (4370, 4350, 4362)   ← genuine: natural per-cell variance
+Qmax = (4500, 4500, 4500)   ← spoofed: identical values, hardcoded
+Qmax = (5000, 5000, 5000)   ← spoofed: equals DesignCapacity
+```
+
+<Note>
+  After 5+ calibration cycles, the IT algorithm always produces measurable variance across the three cells. Identical Qmax values at high cycle counts mean the values were overwritten directly in DataFlash rather than derived through measurement.
+</Note>
+
+**Reference:** TI bq40z651 TRM §5.3 — Qmax and Impedance Track™
+
+---
+
+### CycleCount
+
+**Type:** Integer  
+**IOKit key:** `CycleCount`  
+**Forensic checks:** Calibration Paradox, Zero Entropy, Lazy Cloning, Internal Resistance
+
+The total number of charge cycles completed by the battery. One cycle is defined as a cumulative discharge equal to the battery's design capacity (100%). `CycleCount` is incremented by the chip firmware and stored in DataFlash.
+
+On genuine hardware, `CycleCount` only increases. It is used as a baseline threshold in multiple checks — several checks only apply once the battery has accumulated enough cycles for the IT algorithm to have produced meaningful calibration data (typically 5–30 cycles depending on the check).
+
+---
+
+### CycleCountLastQmax
+
+**Type:** Integer  
+**IOKit key:** `CycleCountLastQmax`  
+**Forensic checks:** Calibration Paradox
+
+The cycle number at which the most recent Qmax calibration occurred. This value is written to DataFlash by the chip at the time of calibration and reflects the `CycleCount` value at that moment.
+
+<Note>
+  `CycleCountLastQmax` can never legally exceed `CycleCount`. A calibration cannot occur in the future. If `CycleCountLastQmax > CycleCount`, the cycle counter was reset after a calibration had already been recorded — a mathematically impossible timeline that is one of Battery Guardian's two highest-confidence forensic signals (50 pts).
+</Note>
+
+**Reference:** TI bq40z651 TRM §5.3.2 — CycleCount Registers
+
+---
+
+### TotalOperatingTime
+
+**Type:** Integer (hours)  
+**IOKit key:** `TotalOperatingTime`  
+**Forensic checks:** Clock Integrity, Frozen Clock
+
+A cumulative hour counter maintained by the chip since first activation. The chip increments this value continuously whenever the system is powered on. On a genuine chip, this counter never resets and always advances.
+
+Battery Guardian uses this value to:
+1. Cross-check against `TemperatureSamples` (Clock Integrity check)
+2. Detect frozen counters across scans taken 30+ hours apart (Frozen Clock check)
+3. Derive the battery manufacture date for display in the UI
+
+```python
+# Manufacture date derivation (from bg_scanner.py)
+mfr_date = datetime.now() - timedelta(hours=raw_hrs)
+```
+
+<Note>
+  This is the same source CoconutBattery uses for its battery manufacture date display. Battery Guardian uses it forensically to detect tampering.
+</Note>
+
+**Reference:** TI bq40z651 TRM §6.1 — Gas Gauge Time Registers
+
+---
+
+### TemperatureSamples
+
+**Type:** Integer (count)  
+**IOKit key:** `TemperatureSamples`  
+**Forensic checks:** Clock Integrity
+
+The number of temperature measurements the chip has taken since activation. The bq40z651 samples temperature approximately every **225 seconds**. This counter increments through a completely independent hardware mechanism from `TotalOperatingTime`.
+
+Battery Guardian converts the sample count to an equivalent hour figure for cross-validation:
+
+```python
+# Clock Integrity check (from bg_scanner.py)
+implied = ts * 225 / 3600          # samples × interval → hours
+discrepancy_pct = abs(implied - ot) / max(implied, ot) * 100
+# >= 20% discrepancy → CLOCK_INTEGRITY check fails (50 pts)
+```
+
+On genuine hardware, the two independent time measures agree within ~5%. A ≥ 20% discrepancy is the threshold for the Clock Integrity failure.
+
+**Reference:** TI bq40z651 TRM §6.1 — Gas Gauge Time Registers
+
+---
+
+### DOD0
+
+**Type:** Array of 3 integers (mAh on Apple Silicon; internal counts on Intel)  
+**IOKit key:** `DOD0`  
+**Forensic checks:** DOD0 Tampering
+
+Depth of Discharge at the most recent calibration event — how many mAh were extracted from each cell during the last full calibration run. This value is written to DataFlash by the IT algorithm after each calibration cycle and should differ slightly across cells and from `DesignCapacity`.
+
+<Warning>
+  On Intel MacBooks using the bq20z451, DOD0 is reported in **TI internal counts** rather than mAh. The value 16384 represents 100% discharged (16384 ÷ 163.84 = 100%). Battery Guardian handles both unit systems. Per TI SLUU313A §2.4.2, a DOD0 of 16384 with `DataFlashWriteCount = 0` indicates the chip was never genuinely calibrated.
+</Warning>
+
+Three sub-checks are applied:
+1. All three values identical after 5+ cycles (independent calibration should diverge)
+2. Intel-specific: `DOD0 = 16384` with `DataFlashWriteCount = 0` (reset chip)
+3. Apple Silicon: `DOD0[0] == DesignCapacity` (fabricated calibration record)
+
+**Reference:** TI SLUU276 §5.4 — DOD0 Calibration; TI SLUU313A §2.4.2
+
+---
+
+### DataFlashWriteCount
+
+**Type:** Integer  
+**IOKit key:** `DataFlashWriteCount`  
+**Forensic checks:** DOD0 Tampering (Intel sub-check)
+
+The number of times the chip has written calibration data to its non-volatile DataFlash memory. On a genuine battery with 20+ cycles, this count should be in the hundreds. Each calibration event produces multiple DataFlash writes.
+
+A count of 0 with a non-zero `CycleCount` is a strong indicator that the BMS chip was reset or replaced to hide true usage history.
+
+**Reference:** TI SLUU313A §2.9 — Calibration
+
+---
+
+### MaximumPackVoltage
+
+**Type:** Integer (millivolts)  
+**IOKit key:** `MaximumPackVoltage`  
+**Forensic checks:** Chip Origin
+
+The highest total pack voltage ever recorded by the chip in its lifetime. This register is written by the chip whenever a new maximum is observed and is retained permanently in DataFlash.
+
+Battery Guardian uses this register to determine whether the chip has ever operated inside a genuine 3-cell MacBook pack:
+
+| Pack voltage | Interpretation |
+|---|---|
+| ≥ 12,000 mV | Consistent — all 3 cells above CUV floor |
+| 9,000–11,999 mV | Ambiguous — possibly new battery or conservative charging |
+| < 9,000 mV | **Chip Origin failure** — never in a 3-cell pack (30 pts) |
+
+The TI CUV (Cell Under Voltage) protection floor is 3,000 mV per cell. For a 3-cell pack: 3,000 × 3 = **9,000 mV minimum**. A lifetime peak below this threshold means the chip originated from a 2-cell device.
+
+**Reference:** TI SLUU276 p.101 — CUV Protection Thresholds
+
+---
+
+### AppleRawMaxCapacity / MaxCapacity
+
+**Type:** Integer (mAh)  
+**IOKit key:** `AppleRawMaxCapacity` (preferred), `MaxCapacity` (fallback)  
+**Forensic checks:** Internal Resistance, composite health score
+
+Full Charge Capacity (FCC) — the usable capacity delivered by the battery under load. This differs from `Qmax` because internal resistance causes energy to be lost as heat during discharge; FCC represents what actually reaches the device.
+
+Battery Guardian uses raw mAh values rather than rounded health percentages to compare Qmax and FCC, avoiding integer-truncation artifacts that could produce spurious results:
+
+```python
+# Internal Resistance check (from bg_scanner.py)
+gap_mah = qmax_raw - fcc_raw
+gap_pct = (gap_mah / dc) * 100
+# gap_pct < 1% at cycles > 30 → Internal Resistance check fails (25 pts)
+```
+
+---
+
+### DesignCapacity
+
+**Type:** Integer (mAh)  
+**IOKit key:** `DesignCapacity`  
+**Forensic checks:** Lazy Cloning, DOD0 Tampering, Internal Resistance, composite health score
+
+The battery's rated capacity as specified at manufacture. Used as a baseline for multiple checks and for computing the capacity fade component of the composite health score.
+
+<Note>
+  On genuine hardware, `Qmax` and `DOD0` should always be slightly less than `DesignCapacity` after calibration cycles have run. An exact match to `DesignCapacity` in either register is a spoof signature.
+</Note>
+
+---
+
+### PermanentFailureStatus
+
+**Type:** Integer (bitmask)  
+**IOKit key:** `PermanentFailureStatus`  
+**Forensic checks:** Safety alert (not scored)
+
+Hardware fault flags set by the chip when it detects a critical hardware failure. A non-zero value indicates the chip has registered a permanent fault. Battery Guardian surfaces this as a safety alert but does not add it to the forensic score, since it represents a hardware condition rather than a spoofing signal.
+
+---
+
+## Additional registers parsed
+
+Battery Guardian's parser (`bg_analysis.parse_ioreg`) also extracts these registers for display in the UI, though they do not directly contribute to forensic checks:
+
+| Register | Type | Use |
+|---|---|---|
+| `CellVoltage` | Array (3 values, mV) | Per-cell real-time voltage display |
+| `WeightedRa` | Array (3 values, mΩ) | Per-cell internal resistance from IT algorithm |
+| `PresentDOD` | Array (3 values, mAh) | Per-cell current depth of discharge |
+| `Temperature` | Integer (centidegrees) | Current chip temperature |
+| `Serial` | String | Battery serial number |
+
+## TI technical references
+
+All forensic checks in Battery Guardian are grounded in the following publicly available Texas Instruments documentation:
+
+<CardGroup cols={3}>
+  <Card title="bq40z651 Technical Reference Manual" icon="file-lines">
+    Primary register reference for Qmax, CycleCount, TemperatureSamples, and TotalOperatingTime. Available from the TI product page.
+  </Card>
+  <Card title="SLUU276 — Impedance Track Technology" icon="file-lines">
+    IT algorithm internals — DOD0 calibration, FCC computation, internal resistance model, CUV protection thresholds.
+  </Card>
+  <Card title="SLUA908 — Battery Authentication" icon="file-lines">
+    DataFlash write patterns, authentication design, and counterfeit detection methodology.
+  </Card>
+</CardGroup>
+
+## Related pages
+
+<CardGroup cols={2}>
+  <Card title="How Battery Guardian detects spoofed batteries" icon="magnifying-glass" href="/forensics/overview">
+    The forensic approach, ioreg data source, and why spoofed chips contradict themselves.
+  </Card>
+  <Card title="Forensic scoring model and verdicts" icon="scale-balanced" href="/forensics/scoring-model">
+    All 8 checks, point values, verdict thresholds, and the composite health score.
+  </Card>
+</CardGroup>

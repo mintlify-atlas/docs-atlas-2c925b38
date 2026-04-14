@@ -1,0 +1,130 @@
+---
+title: "Battery Guardian CLI flags, modes, and port configuration"
+description: "Complete reference for all command-line flags and operating modes supported by battery_guardian_web.py, including GUI, headless, and automation modes."
+---
+
+Battery Guardian is invoked as a standard Python script and supports four distinct operating modes controlled by command-line flags. By default it launches a native macOS window; additional flags enable headless scanning, browser-based UI, and automated LaunchAgent scheduling.
+
+## Synopsis
+
+```bash
+python3 battery_guardian_web.py [--auto] [--enable-automation DAYS] [--no-window]
+```
+
+## Flags
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| _(none)_ | — | — | Starts the embedded HTTP server and opens the UI in a native pywebview window at `localhost:8080`. |
+| `--auto` | boolean flag | `false` | Headless scan mode. Runs a single forensic scan, logs the verdict and health score to stdout, then exits. Used internally by the LaunchAgent. |
+| `--enable-automation DAYS` | integer | — | Installs a macOS LaunchAgent that runs `--auto` daily at 20:00. `DAYS` sets the number of days before the agent automatically unloads and removes itself. |
+| `--no-window` | boolean flag | `false` | Starts the server and opens the UI in the system default browser instead of a native pywebview window. The server continues running until interrupted with Ctrl+C. |
+
+## Modes in detail
+
+### Default (GUI mode)
+
+Running the script with no flags starts Battery Guardian in its standard interactive mode.
+
+```bash
+python3 battery_guardian_web.py
+```
+
+- Finds the first available port in the range **8080–8089** and binds the HTTP server to `127.0.0.1`.
+- Opens the forensic UI in a native pywebview window (800×920 px, resizable, minimum 600×700 px).
+- If pywebview is not installed, falls back automatically to the system browser.
+- All log output goes to stdout at `INFO` level.
+
+<Note>
+If port 8080 is occupied, Battery Guardian automatically tries 8081 through 8089. If all ten ports are unavailable the process exits with an error.
+</Note>
+
+### `--auto` — headless scan
+
+```bash
+python3 battery_guardian_web.py --auto
+```
+
+Runs a single forensic scan with no GUI and exits. Intended for unattended use by the macOS LaunchAgent. Output is written to stdout:
+
+```
+[INFO] Running Headless Scan...
+[INFO] Verdict: GENUINE | Health: 87/100
+```
+
+Before scanning, the `--auto` mode checks the automation expiry configuration at `~/.battery_guardian/automation_config.json`. If the number of days since installation meets or exceeds the configured `expires_after_days` value, the LaunchAgent is unloaded and its plist removed before exiting cleanly.
+
+<Tip>
+Run `--auto` manually at any time to get a quick console verdict without opening the UI.
+</Tip>
+
+### `--enable-automation DAYS` — schedule daily scans
+
+```bash
+python3 battery_guardian_web.py --enable-automation 30
+```
+
+Installs a macOS LaunchAgent that fires `--auto` every day at 20:00. The `DAYS` argument controls how long the agent remains active before it self-removes.
+
+What this command does:
+
+1. Writes the LaunchAgent plist to `~/Library/LaunchAgents/com.batteryguardian.daily.plist`.
+2. Creates `~/.battery_guardian/automation_config.json` recording the install timestamp and expiry duration.
+3. Copies the entry point to `~/.battery_guardian/bg_auto.py` for source-mode automation.
+4. Loads the agent with `launchctl`.
+
+LaunchAgent stdout is redirected to `/tmp/battery_guardian.log` and stderr to `/tmp/battery_guardian.err`.
+
+<Warning>
+`--enable-automation` requires that `battery_guardian_web.py` and its sibling modules remain accessible at the same path after installation. Moving the source directory will break the scheduled scans.
+</Warning>
+
+### `--no-window` — browser mode
+
+```bash
+python3 battery_guardian_web.py --no-window
+```
+
+Starts the server identically to default mode but opens `http://localhost:<port>` in the system default browser instead of a pywebview window. The server keeps running until you press Ctrl+C.
+
+Useful when pywebview is unavailable or when you prefer to run Battery Guardian in a browser tab.
+
+## Example commands
+
+```bash
+# Standard GUI launch
+python3 battery_guardian_web.py
+
+# One-shot headless scan — print verdict and exit
+python3 battery_guardian_web.py --auto
+
+# Schedule daily background scans for 90 days, then self-remove
+python3 battery_guardian_web.py --enable-automation 90
+
+# Open in Safari / Chrome instead of a native window
+python3 battery_guardian_web.py --no-window
+```
+
+## Port selection
+
+Battery Guardian tries ports sequentially from `8080` to `8089` at startup. The first available port is used and logged:
+
+```
+[INFO] Server running at http://localhost:8083
+```
+
+If no port in this range is free, the process exits with a non-zero status code and an error message.
+
+## Output and logging
+
+All output uses Python's standard `logging` module at `INFO` level with the format:
+
+```
+[LEVEL] message
+```
+
+In `--auto` mode the final verdict line always follows this structure:
+
+```
+[INFO] Verdict: <GENUINE|SUSPICIOUS|SPOOFED> | Health: <0-100>/100
+```

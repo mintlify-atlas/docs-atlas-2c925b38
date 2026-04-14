@@ -1,0 +1,92 @@
+---
+title: "Battery Guardian scoring constants and configuration"
+description: "Reference for all scoring weights, verdict thresholds, app constants, file paths, and the composite health score formula used by Battery Guardian."
+---
+
+Battery Guardian's forensic engine is driven by a set of constants defined in `bg_config.py` and analysis functions in `bg_analysis.py`. This page documents every configurable value, the files Battery Guardian reads and writes, and the formula used to compute the composite health score shown in the UI ring chart.
+
+## App constants
+
+| Constant | Value | Description |
+|---|---|---|
+| `VERSION` | `"1.3.2"` | Current release version. |
+| `PORT` | `8080` | Preferred HTTP server port. Battery Guardian tries 8080–8089 and uses the first available. |
+| `HISTORY_FILE` | `~/.battery_guardian_log.json` | Path to the scan history JSON file. |
+| `MAX_HISTORY` | `100` | Maximum number of scan entries retained. Oldest entries are discarded when the limit is reached. |
+
+## Forensic scoring weights
+
+Each forensic check contributes a fixed penalty to the total score when it fails. The weights reflect confidence that a given signal is produced exclusively by spoofed hardware and cannot appear on genuine batteries under normal conditions.
+
+| Constant | Points | Check | Physics basis |
+|---|---|---|---|
+| `SCORE_CLOCK_INTEGRITY` | 50 | Clock Integrity | Two independent time counters (`TemperatureSamples` × 225 s and `TotalOperatingTime`) disagree by ≥20%. Impossible on genuine hardware — measured at 0.005% discrepancy on real M4 hardware. |
+| `SCORE_CALIBRATION_PARADOX` | 50 | Calibration Timeline Paradox | `CycleCountLastQmax` > `CycleCount`. A calibration cannot be recorded in the future — mathematically impossible without resetting the cycle counter. |
+| `SCORE_ZERO_ENTROPY` | 40 | Zero Entropy | All three cell Qmax values are identical after 5+ cycles. The TI Impedance Track™ algorithm always produces natural per-cell variance on genuine hardware. |
+| `SCORE_FROZEN_CLOCK` | 40 | Frozen Clock | `TotalOperatingTime` is unchanged between two scans taken 30+ hours apart. Genuine chips increment this counter continuously. |
+| `SCORE_LAZY_CLONE` | 30 | Lazy Cloning | `Qmax[0]` exactly equals `DesignCapacity` after 5+ cycles. The most common DataFlash spoof pattern used to fake 100% health. |
+| `SCORE_CALIBRATION_TAMPERING` | 30 | DOD0 Calibration Tampering | `DOD0` equals `DesignCapacity` (Apple Silicon) or all three `DOD0` values are identical after 5+ cycles (Intel). Genuine calibration records always fall below the rated spec. |
+| `SCORE_CHIP_ORIGIN` | 30 | Chip Origin | `MaximumPackVoltage` < 9,000 mV — below the TI CUV floor for a 3-cell MacBook pack. Indicates the chip originated from a 2-cell device. |
+| `SCORE_INTERNAL_RESISTANCE` | 25 | Internal Resistance Gap | Qmax and FCC differ by less than 1% of design capacity after 30+ cycles. Every real battery develops a measurable impedance gap with use. |
+
+### Verdict threshold
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `SCORE_THRESHOLD_SPOOFED` | 40 | Total score ≥ 40 renders a **SPOOFED** verdict. A single high-confidence check (Clock Integrity or Calibration Paradox at 50 pts each) is sufficient. |
+
+### Verdict mapping
+
+```
+score >= 40   →  SPOOFED
+score >  0    →  SUSPICIOUS
+score == 0    →  GENUINE
+```
+
+## Health score formula
+
+The health score is a composite 0–100 value computed by `compute_health_score()` in `bg_analysis.py`. It combines forensic authenticity with physical battery condition and is distinct from the raw battery health percentage reported by macOS.
+
+| Component | Formula | Notes |
+|---|---|---|
+| Base | 100 | Perfect starting point. |
+| Forensic penalty | `− min(scan_score, 80)` | Capped at 80 to preserve signal from physical degradation even on spoofed batteries. |
+| Capacity fade | `− int((80 − health_pct) × 0.5)` | Applied only when `AppleRawMaxCapacity / DesignCapacity < 80%`. Linear deduction below the 80% threshold. |
+| Cycle aging (high) | `− min(int((cycles − 1000) / 50), 15)` | Applied when cycle count exceeds 1,000. Maximum deduction: 15 pts. |
+| Cycle aging (moderate) | `− min(int((cycles − 500) / 100), 5)` | Applied when cycle count is 501–1,000. Maximum deduction: 5 pts. |
+
+The final value is clamped to `[0, 100]`.
+
+<Note>
+The capacity fade penalty uses `AppleRawMaxCapacity` (the raw FCC register value), not the integer-rounded health percentage, to avoid truncation artifacts.
+</Note>
+
+## File paths
+
+Battery Guardian reads and writes a fixed set of paths under the user's home directory. No files are written outside these locations and no network connections are made.
+
+### Runtime data
+
+| Path | Purpose |
+|---|---|
+| `~/.battery_guardian_log.json` | Scan history. A JSON array of up to `MAX_HISTORY` (100) scan entries. Each entry includes the raw ioreg snapshot, parsed registers, health score, verdict, and timestamp. |
+| `~/.battery_guardian/automation_config.json` | LaunchAgent configuration. Created by `--enable-automation`. Stores `installed_at` (ISO 8601 timestamp) and `expires_after_days`. Read at startup in `--auto` mode to check for expiry. |
+| `~/.battery_guardian/bg_auto.py` | Entry-point copy used by the LaunchAgent when running from source. Written by `--enable-automation`. |
+
+### LaunchAgent files
+
+| Path | Purpose |
+|---|---|
+| `~/Library/LaunchAgents/com.batteryguardian.daily.plist` | macOS LaunchAgent plist. Schedules `--auto` at 20:00 daily. Loaded with `launchctl` and removed automatically on expiry. |
+| `/tmp/battery_guardian.log` | LaunchAgent stdout log. Captures `[INFO]` output from each headless scan. |
+| `/tmp/battery_guardian.err` | LaunchAgent stderr log. Captures warnings and error messages from headless scans. |
+
+### Export
+
+| Path | Purpose |
+|---|---|
+| `~/Desktop/battery_guardian_export.json` | History export destination. Written when the user clicks the Export History button in the UI. Contains the full scan history in JSON format for sharing or archiving. |
+
+<Warning>
+Deleting `~/.battery_guardian_log.json` clears all scan history, including the baseline data required for the Frozen Clock check (Check 8). A new baseline will be established on the next scan.
+</Warning>
